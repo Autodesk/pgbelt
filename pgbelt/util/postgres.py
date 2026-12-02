@@ -1083,53 +1083,57 @@ async def get_active_connections(
     logger: Logger,
     exclude_users: list[str] | None = None,
     exclude_patterns: list[str] | None = None,
+    root_user: str | None = None,
 ) -> dict:
     """
     Get the count and list of usernames for active client connections.
 
-    Always excludes 'rdsadmin' and 'postgres'.
+    Always excludes 'rdsadmin', 'postgres', ``root_user`` (pgbelt's own
+    user, which this check connects as) and this check's own session.
     Optionally excludes additional users specified in exclude_users.
     Optionally excludes users matching LIKE patterns in exclude_patterns.
 
-    Returns a dict with 'count' and 'usernames' keys.
+    Returns a dict with 'count', 'usernames' (count per user) and
+    'connections' (count per user and application_name, so callers can
+    recognise sessions such as pglogical's initial copy, ``pg1_pg2_copy``).
     """
-    # Always exclude these users
-    always_exclude = ["rdsadmin", "postgres"]
-    all_exclude_users = always_exclude + (exclude_users or [])
+    always_exclude = ["rdsadmin", "postgres"] + ([root_user] if root_user else [])
+    all_exclude_users = always_exclude + list(exclude_users or [])
 
-    # Build the WHERE clause
-    where_clauses = ["backend_type = 'client backend'"]
+    rows = await pool.fetch(
+        """
+        SELECT usename, application_name, COUNT(*) AS conn_count
+        FROM pg_stat_activity
+        WHERE backend_type = 'client backend'
+          AND pid <> pg_backend_pid()
+          AND usename IS NOT NULL
+          AND usename <> ALL($1::text[])
+          AND NOT (usename LIKE ANY($2::text[]))
+        GROUP BY usename, application_name
+        ORDER BY usename, application_name;
+        """,
+        all_exclude_users,
+        list(exclude_patterns or []),
+    )
 
-    # Add exact user exclusions
-    for user in all_exclude_users:
-        where_clauses.append(f"usename != '{user}'")
-
-    # Add LIKE pattern exclusions
-    for pattern in exclude_patterns or []:
-        where_clauses.append(f"usename NOT LIKE '{pattern}'")
-
-    where_clause = " AND ".join(where_clauses)
-
-    query = f"""
-    SELECT usename, COUNT(*) as conn_count
-    FROM pg_stat_activity
-    WHERE {where_clause}
-    GROUP BY usename
-    ORDER BY usename;
-    """
-
-    rows = await pool.fetch(query)
-
-    usernames = {}
+    usernames: dict[str, int] = {}
+    connections = []
     total_count = 0
     for row in rows:
         username = row["usename"]
         count = row["conn_count"]
-        if username:  # Filter out None usernames
-            usernames[username] = count
-            total_count += count
+        usernames[username] = usernames.get(username, 0) + count
+        connections.append(
+            {
+                "usename": username,
+                "application_name": row["application_name"] or "",
+                "count": count,
+            }
+        )
+        total_count += count
 
     return {
         "count": total_count,
         "usernames": usernames,
+        "connections": connections,
     }
