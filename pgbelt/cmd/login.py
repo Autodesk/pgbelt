@@ -1,7 +1,7 @@
 import re
 from collections.abc import Awaitable
 
-from asyncpg import create_pool
+from pgbelt.util.pool import create_pool
 from pgbelt.cmd.helpers import run_with_configs
 from pgbelt.config.models import DbupgradeConfig
 from pgbelt.util import get_logger
