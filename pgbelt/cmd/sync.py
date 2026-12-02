@@ -4,7 +4,7 @@ from decimal import Decimal
 from logging import Logger
 from typing import Any
 
-from asyncpg import create_pool
+from pgbelt.util.pool import create_pool
 from asyncpg import Pool
 from pgbelt.cmd.helpers import run_with_configs
 from pgbelt.config.models import DbupgradeConfig

@@ -7,6 +7,8 @@ from unittest.mock import Mock
 from pgbelt.util.dump import _parse_dump_commands
 from pgbelt.util.logs import get_logger
 from pgbelt.util.postgres import analyze_table_pkeys
+from pgbelt.util.pool import create_pool as pgbelt_create_pool
+from pgbelt.util.pool import subprocess_env
 from pgbelt.config.models import DbupgradeConfig
 
 import asyncio
@@ -131,6 +133,7 @@ async def _test_setup(configs: dict[str, DbupgradeConfig]):
     await _check_status(configs, "replicating", "unconfigured")
     await _wait_for_initial_sync(configs)
     await _check_multi_schema_pglogical_objects(configs)
+    await _check_pglogical_connections_keep_their_names(configs)
 
 
 async def _check_multi_schema_pglogical_objects(configs: dict[str, DbupgradeConfig]):
@@ -768,6 +771,53 @@ async def _test_main_workflow(configs: dict[str, DbupgradeConfig]):
 async def test_main_workflow(setup_db_upgrade_configs):
 
     await _test_main_workflow(setup_db_upgrade_configs)
+
+
+async def _check_pglogical_connections_keep_their_names(
+    configs: dict[str, DbupgradeConfig],
+):
+    """
+    pgbelt names its own connections, not pglogical's: the forward
+    subscription's walsender on the source keeps the subscription's name,
+    which status's lag query looks up.
+    """
+    for config in configs.values():
+        async with create_pool(config.src.root_uri, min_size=1) as pool:
+            names = {
+                r["application_name"]
+                for r in await pool.fetch(
+                    "SELECT application_name FROM pg_stat_replication;"
+                )
+            }
+        assert config.forward_subscription in names, names
+        assert "pgbelt" not in names
+
+
+# pgbelt names every connection it opens, so tools that count connections can
+# tell pgbelt's sessions from an application's that uses the same role.
+@pytest.mark.asyncio
+async def test_pgbelt_connections_are_named(setup_db_upgrade_configs):
+    config = setup_db_upgrade_configs["public-full"]
+    async with pgbelt_create_pool(config.src.owner_uri, min_size=1) as pool:
+        assert (
+            await pool.fetchval(
+                "SELECT application_name FROM pg_stat_activity "
+                "WHERE pid = pg_backend_pid();"
+            )
+            == "pgbelt"
+        )
+    proc = await asyncio.create_subprocess_exec(
+        "psql",
+        config.src.owner_dsn,
+        "-Atc",
+        "SHOW application_name;",
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        env=subprocess_env(),
+    )
+    out, err = await proc.communicate()
+    assert proc.returncode == 0, err.decode()
+    assert out.decode().strip() == "pgbelt"
 
 
 # Regression test for the bug where analyze_table_pkeys would return views

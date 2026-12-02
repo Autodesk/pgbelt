@@ -8,8 +8,8 @@ from dataclasses import dataclass
 from dataclasses import field
 from logging import Logger
 
-import asyncpg
-from asyncpg import create_pool
+from pgbelt.util.pool import connect
+from pgbelt.util.pool import create_pool
 from asyncpg import Pool
 from pgbelt.cmd.helpers import run_with_configs
 from pgbelt.config.config import get_config
@@ -213,7 +213,7 @@ async def _check_owner_query(
     logger.info("Checking %s SELECT 1 (timeout=%gs)...", label, timeout)
     conn = None
     try:
-        conn = await asyncpg.connect(owner_uri, timeout=timeout)
+        conn = await connect(owner_uri, timeout=timeout)
         await wait_for(conn.fetchval("SELECT 1"), timeout=timeout)
         logger.debug("%s SELECT 1 succeeded.", label)
         return True, None

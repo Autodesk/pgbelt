@@ -1,5 +1,5 @@
 from collections.abc import Awaitable
-from asyncpg import create_pool
+from pgbelt.util.pool import create_pool
 from tabulate import tabulate
 from typer import echo
 from typer import Option

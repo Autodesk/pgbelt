@@ -3,7 +3,7 @@ from collections.abc import Awaitable
 from logging import Logger
 
 from asyncpg import Pool
-from asyncpg import create_pool
+from pgbelt.util.pool import create_pool
 from pgbelt.cmd.helpers import run_with_configs
 from pgbelt.config.models import DbupgradeConfig
 from pgbelt.util.dump import dump_source_schema

@@ -10,7 +10,8 @@ from pgbelt.util.postgres import table_empty
 from re import finditer, IGNORECASE, MULTILINE, search, sub as re_sub
 
 from aiofiles import open as aopen
-from asyncpg import create_pool
+from pgbelt.util.pool import create_pool
+from pgbelt.util.pool import subprocess_env
 
 RAW = "schema"
 NO_INVALID_NO_INDEX = "no_invalid_constraints_no_indexes"
@@ -145,6 +146,7 @@ async def _execute_subprocess(
         *command[1:],
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        env=subprocess_env(),
     )
     out, err = await p.communicate()
 
@@ -206,6 +208,7 @@ async def _pipe_dump_and_load_table(
         f"set -o pipefail; {cmd}",
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        env=subprocess_env(),
     )
     out, err = await p.communicate()
 
@@ -359,6 +362,7 @@ async def _pipe_copy_extension_table(
         f"set -o pipefail; {cmd}",
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        env=subprocess_env(),
     )
     out, err = await p.communicate()
 
@@ -533,6 +537,7 @@ async def _dump_and_filter_schema(
         cmd,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        env=subprocess_env(),
     )
     out, err = await p.communicate()
     if p.returncode != 0:
