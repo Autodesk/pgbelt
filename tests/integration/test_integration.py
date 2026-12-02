@@ -777,9 +777,10 @@ async def _check_pglogical_connections_keep_their_names(
     configs: dict[str, DbupgradeConfig],
 ):
     """
-    pgbelt names its own connections, not pglogical's: the forward
+    pgbelt names its own connections, not pglogical's: each forward
     subscription's walsender on the source keeps the subscription's name,
-    which status's lag query looks up.
+    which status's lag query looks up. A schema_names config has one
+    subscription per schema.
     """
     for config in configs.values():
         async with create_pool(config.src.root_uri, min_size=1) as pool:
@@ -789,7 +790,8 @@ async def _check_pglogical_connections_keep_their_names(
                     "SELECT application_name FROM pg_stat_replication;"
                 )
             }
-        assert config.forward_subscription in names, names
+        for migration in config.expand_schemas():
+            assert migration.forward_subscription in names, names
         assert "pgbelt" not in names
 
 
