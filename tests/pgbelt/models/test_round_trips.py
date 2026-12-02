@@ -412,6 +412,46 @@ class TestPrecheckResult:
         restored = _round_trip(PrecheckResult, result)
         assert restored.extensions_match is False
 
+    def _pglogical_side(self, extversion, default_version):
+        side = self._make_side()
+        side.extensions = [
+            ExtensionInfo(
+                extname="pglogical",
+                extversion=extversion,
+                default_version=default_version,
+            ),
+            ExtensionInfo(extname="uuid-ossp", extversion="1.1"),
+        ]
+        return side
+
+    def test_pglogical_version_ok_when_versions_match(self):
+        side = self._pglogical_side("2.4.8", "2.4.8")
+        result = PrecheckResult(success=True, src=side, dst=side, **BASE_KWARGS)
+        restored = _round_trip(PrecheckResult, result)
+        assert restored.src.pglogical_version_ok is True
+        assert restored.src.extensions[0].extversion == "2.4.8"
+        assert restored.src.extensions[0].default_version == "2.4.8"
+
+    def test_pglogical_version_mismatch_on_one_side(self):
+        src = self._pglogical_side("2.4.5", "2.4.8")
+        dst = self._pglogical_side("2.4.8", "2.4.8")
+        result = PrecheckResult(success=True, src=src, dst=dst, **BASE_KWARGS)
+        restored = _round_trip(PrecheckResult, result)
+        assert restored.src.pglogical_version_ok is False
+        assert restored.dst.pglogical_version_ok is True
+        # A version difference isn't a name difference.
+        assert restored.extensions_match is True
+
+    def test_pglogical_not_installed_is_ok(self):
+        side = self._make_side()
+        side.extensions = [ExtensionInfo(extname="uuid-ossp")]
+        assert side.pglogical_version_ok is True
+
+    def test_pglogical_version_unknown_from_older_output(self):
+        # Output from older pgbelt versions has extension names only.
+        side = self._make_side()
+        assert side.pglogical_version_ok is None
+
 
 # ---------------------------------------------------------------------------
 # Sync
