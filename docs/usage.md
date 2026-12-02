@@ -52,7 +52,8 @@ Print out a table showing active database connections for each database pair.
 Displays the connection count and list of connected usernames for both source
 and destination databases.
 
-Always excludes &#x27;rdsadmin&#x27; and &#x27;postgres&#x27; users from the count.
+Always excludes &#x27;rdsadmin&#x27;, &#x27;postgres&#x27;, the config&#x27;s root user (which this
+check connects as) and this check&#x27;s own session from the count.
 Use --exclude-user to exclude additional specific usernames.
 Use --exclude-pattern to exclude usernames matching LIKE patterns (e.g. &#x27;%%repuser%%&#x27;).
 
@@ -78,7 +79,7 @@ $ belt connections [OPTIONS] DC [DB]
 **Options**:
 
 * `--json`: Output structured JSON instead of human-readable tables.
-* `-e, --exclude-user TEXT`: Additional usernames to exclude (can be repeated). Always excludes rdsadmin and postgres.
+* `-e, --exclude-user TEXT`: Additional usernames to exclude (can be repeated). Always excludes rdsadmin, postgres and the config&#x27;s root user.
 * `-p, --exclude-pattern TEXT`: LIKE patterns to exclude usernames (e.g. &#x27;%%repuser%%&#x27;). Can be repeated.
 * `--help`: Show this message and exit.
 
@@ -895,6 +896,10 @@ $ belt teardown-forward-replication [OPTIONS] DC [DB]
 
 Removes all pglogical configuration from both databases. If any replication is
 configured this will stop it. It will also drop the pglogical user.
+
+When other pgbelt migrations still use a database, for example other schemas
+from the same schema_names config, only this migration&#x27;s replication is removed.
+The shared node, pglogical user and extensions stay until the last one is torn down.
 
 If run with --full the pglogical and dblink extensions will be dropped.
 
