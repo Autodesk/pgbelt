@@ -95,6 +95,7 @@ def _summary_table(
             style("owner user ok", "yellow"),
             style("targeted schema", "yellow"),
             style("pglogical version", "yellow"),
+            style("pglogical role ok", "yellow"),
             style("extensions ok", "yellow"),
         ]
     ]
@@ -184,6 +185,10 @@ def _summary_table(
                 style(owner_ok, "green" if owner_ok else "red"),
                 style(r["schema"], "green"),
                 style(pglogical_version, pglogical_version_color),
+                style(
+                    not r.get("pglogical_role_dependencies"),
+                    "red" if r.get("pglogical_role_dependencies") else "green",
+                ),
             ]
         )
 
@@ -366,6 +371,27 @@ def _qpm_line(side: dict) -> str:
         + text
         + "\n"
     )
+
+
+def _pglogical_role_lines(side: dict) -> str:
+    """Objects that depend on the pglogical role and block pgbelt's cleanup.
+
+    Setup's cleanup and teardown revoke the role's privileges on tables and
+    sequences, then drop the role. Anything listed here makes that fail, so
+    it has to be removed first.
+    """
+    deps = side.get("pglogical_role_dependencies") or []
+    if not deps:
+        return ""
+    lines = [
+        style(
+            "\npglogical role: objects that would block DROP ROLE pglogical", "red"
+        )
+    ]
+    for d in deps:
+        fix = d.get("fix")
+        lines.append(f"- {d['object']}" + (f"\n  fix: {fix}" if fix else ""))
+    return "\n".join(lines) + "\n"
 
 
 def _sequences_table(
@@ -612,6 +638,7 @@ async def _print_prechecks(results: list[dict]) -> list[list]:
         )
         + "\n"
         + _qpm_line(r["src"])
+        + _pglogical_role_lines(r["src"])
     )
 
     echo(source_display_string)
@@ -640,6 +667,7 @@ async def _print_prechecks(results: list[dict]) -> list[list]:
         + tabulate(dst_users_table, headers="firstrow")
         + "\n"
         + _qpm_line(r["dst"])
+        + _pglogical_role_lines(r["dst"])
     )
 
     echo(destination_display_string)

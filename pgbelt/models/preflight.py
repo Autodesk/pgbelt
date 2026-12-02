@@ -69,6 +69,21 @@ class ExtensionInfo(BaseModel):
     in_other_side: Optional[bool] = None
 
 
+class RoleDependencyInfo(BaseModel):
+    """An object that depends on a role, from pg_shdepend.
+
+    ``object`` is pg_describe_object's description, for example "default
+    privileges on new relations belonging to role owner in schema public".
+    ``deptype`` is pg_shdepend's (``a`` for a privilege, ``o`` for ownership).
+    ``fix`` is a statement that removes the dependency, where there's a simple
+    one.
+    """
+
+    object: str
+    deptype: str
+    fix: Optional[str] = None
+
+
 class PrecheckSide(BaseModel):
     """Precheck data for one side (source or destination) of a migration pair."""
 
@@ -88,6 +103,13 @@ class PrecheckSide(BaseModel):
     # Managed plan count per status from apg_plan_mgmt.dba_plans, when Aurora
     # query plan management is installed. None otherwise.
     qpm_plan_counts: Optional[dict[str, int]] = None
+    # Objects that depend on the pglogical role and that pgbelt's cleanup
+    # doesn't remove, so DROP ROLE pglogical would fail. See
+    # pglogical_role_ok.
+    pglogical_role_dependencies: list[RoleDependencyInfo] = []
+    # Dependencies on the pglogical role in other databases of the cluster.
+    # Only counted: they can belong to another migration.
+    pglogical_role_dependencies_in_other_databases: int = 0
 
     @computed_field
     @property
@@ -98,6 +120,18 @@ class PrecheckSide(BaseModel):
             and self.root_user.rolinherit
             and ("rds_superuser" in self.root_user.memberof or self.root_user.rolsuper)
         )
+
+    @computed_field
+    @property
+    def pglogical_role_ok(self) -> bool:
+        """Whether pgbelt's cleanup can drop the pglogical role here.
+
+        Setup's cleanup and teardown revoke the role's privileges on tables and
+        sequences, then run DROP ROLE pglogical. That fails if anything else
+        depends on the role, for example default privileges granted to it
+        with ALTER DEFAULT PRIVILEGES.
+        """
+        return not self.pglogical_role_dependencies
 
     @computed_field
     @property

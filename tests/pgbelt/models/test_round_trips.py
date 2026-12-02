@@ -27,6 +27,7 @@ from pgbelt.models.preflight import (
     PrecheckResult,
     PrecheckSide,
     RelationInfo,
+    RoleDependencyInfo,
     RoleInfo,
     TableReplicationInfo,
 )
@@ -451,6 +452,33 @@ class TestPrecheckResult:
         # Output from older pgbelt versions has extension names only.
         side = self._make_side()
         assert side.pglogical_version_ok is None
+
+    def test_pglogical_role_ok_without_dependencies(self):
+        side = self._make_side()
+        assert side.pglogical_role_ok is True
+
+    def test_pglogical_role_dependencies_round_trip(self):
+        src = self._make_side()
+        src.pglogical_role_dependencies = [
+            RoleDependencyInfo(
+                object="default privileges on new relations belonging to role "
+                "owner in schema public",
+                deptype="a",
+                fix="ALTER DEFAULT PRIVILEGES FOR ROLE owner IN SCHEMA public "
+                "REVOKE ALL ON TABLES FROM pglogical;",
+            ),
+        ]
+        src.pglogical_role_dependencies_in_other_databases = 2
+        result = PrecheckResult(
+            success=True, src=src, dst=self._make_side(), **BASE_KWARGS
+        )
+        restored = _round_trip(PrecheckResult, result)
+        assert restored.src.pglogical_role_ok is False
+        assert restored.dst.pglogical_role_ok is True
+        dep = restored.src.pglogical_role_dependencies[0]
+        assert dep.deptype == "a"
+        assert dep.fix.startswith("ALTER DEFAULT PRIVILEGES FOR ROLE owner")
+        assert restored.src.pglogical_role_dependencies_in_other_databases == 2
 
 
 # ---------------------------------------------------------------------------
