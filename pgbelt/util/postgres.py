@@ -5,6 +5,8 @@ from asyncpg import Pool
 from asyncpg import Record
 from asyncpg.exceptions import UndefinedObjectError
 
+from pgbelt.util.pglogical import pglogical_role_status
+
 # Extensions whose tables pgbelt must never copy. pglogical's tables hold the
 # node and subscription state of each database.
 EXCLUDED_EXTENSIONS = ("pglogical",)
@@ -1071,6 +1073,7 @@ async def precheck_info(
     )
 
     result["pglogical_role"] = pglogical_role
+    result["pglogical_role_status"] = await pglogical_role_status(pool, pglogical_role)
     result["pglogical_role_dependencies"] = await pool.fetch(
         PGLOGICAL_ROLE_DEPENDENCIES_QUERY, pglogical_role
     )

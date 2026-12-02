@@ -9,6 +9,12 @@ from pgbelt.util.logs import get_logger
 from pgbelt.util.postgres import analyze_table_pkeys
 from pgbelt.util.pool import create_pool as pgbelt_create_pool
 from pgbelt.util.pool import subprocess_env
+from pgbelt.util.postgres import precheck_info
+from pgbelt.util.pglogical import PGBELT_ROLE_COMMENT
+from pgbelt.util.pglogical import PglogicalRoleTakenError
+from pgbelt.util.pglogical import cleanup_all_pglogical
+from pgbelt.util.pglogical import configure_pgl
+from pgbelt.util.pglogical import pglogical_role_status
 from pgbelt.config.models import DbupgradeConfig
 
 import asyncio
@@ -163,6 +169,24 @@ async def _test_setup(configs: dict[str, DbupgradeConfig]):
     await _wait_for_initial_sync(configs)
     await _check_multi_schema_pglogical_objects(configs)
     await _check_pglogical_connections_keep_their_names(configs)
+    await _check_pglogical_role_marked(configs)
+
+
+async def _check_pglogical_role_marked(configs: dict[str, DbupgradeConfig]):
+    """Setup marked the pglogical role it created on both sides as its own."""
+    for config in configs.values():
+        for side in (config.src, config.dst):
+            async with create_pool(side.root_uri, min_size=1) as pool:
+                comment = await pool.fetchval(
+                    "SELECT shobj_description(oid, 'pg_authid') FROM pg_roles "
+                    "WHERE rolname = $1;",
+                    side.pglogical_user.name,
+                )
+                assert comment == PGBELT_ROLE_COMMENT
+                assert (
+                    await pglogical_role_status(pool, side.pglogical_user.name)
+                    == "pgbelt"
+                )
 
 
 async def _check_multi_schema_pglogical_objects(configs: dict[str, DbupgradeConfig]):
@@ -784,6 +808,19 @@ async def _check_foreign_pglogical_role_untouched(
         assert FOREIGN_PGLOGICAL_ROLE in roles
         assert await _foreign_pglogical_default_acls(config) == len(config.schema_names)
 
+        # Teardown dropped pgbelt's role on the destination too. Its marker
+        # comment goes with it.
+        async with create_pool(config.dst.root_uri, min_size=1) as pool:
+            assert not await pool.fetchval(
+                "SELECT count(*) FROM pg_roles WHERE rolname = $1;",
+                config.dst.pglogical_user.name,
+            )
+            assert not await pool.fetchval(
+                "SELECT count(*) FROM pg_shdescription "
+                "WHERE classoid = 'pg_authid'::regclass AND description = $1;",
+                PGBELT_ROLE_COMMENT,
+            )
+
 
 async def _test_main_workflow(configs: dict[str, DbupgradeConfig]):
     """
@@ -880,6 +917,74 @@ async def test_pgbelt_connections_are_named(setup_db_upgrade_configs):
     out, err = await proc.communicate()
     assert proc.returncode == 0, err.decode()
     assert out.decode().strip() == "pgbelt"
+
+
+# A role with the configured pglogical_user name that pgbelt didn't create:
+# precheck flags it, Setup refuses to use it, and cleanup leaves it and its
+# privileges alone. An unmarked role named pglogical is legacy and accepted.
+@pytest.mark.asyncio
+async def test_foreign_role_with_configured_name_is_left_alone(
+    setup_db_upgrade_configs,
+):
+    config = setup_db_upgrade_configs["public-full"]
+    role = config.src.pglogical_user.name
+    logger = get_logger(config.db, config.dc, "test_foreign_pglogical_role")
+
+    async with create_pool(config.src.root_uri, min_size=1) as pool:
+        await pool.execute(f"CREATE ROLE {role} LOGIN PASSWORD 'theirs';")
+        await pool.execute(f"GRANT SELECT ON ALL TABLES IN SCHEMA public TO {role};")
+        grants = (
+            "SELECT count(*) FROM information_schema.role_table_grants "
+            "WHERE grantee = $1;"
+        )
+        granted = await pool.fetchval(grants, role)
+        assert granted > 0
+        created_pglogical = False
+        try:
+            assert await pglogical_role_status(pool, role) == "foreign"
+            info = await precheck_info(
+                pool,
+                config.src.root_user.name,
+                config.src.owner_user.name,
+                [],
+                [],
+                "public",
+                logger,
+                role,
+            )
+            assert info["pglogical_role_status"] == "foreign"
+
+            with pytest.raises(PglogicalRoleTakenError):
+                await configure_pgl(
+                    pool,
+                    config.src.pglogical_user.pw,
+                    logger,
+                    config.src.owner_user.name,
+                    role,
+                )
+            # Refused before granting anything.
+            assert not await pool.fetchval(
+                "SELECT rolsuper FROM pg_roles WHERE rolname = $1;", role
+            )
+
+            await cleanup_all_pglogical(pool, [], "public", logger, role)
+            assert await pglogical_role_status(pool, role) == "foreign"
+            assert await pool.fetchval(grants, role) == granted
+
+            # Legacy support: an unmarked role named pglogical is accepted.
+            if not await pool.fetchval(
+                "SELECT 1 FROM pg_roles WHERE rolname = 'pglogical';"
+            ):
+                await pool.execute("CREATE ROLE pglogical;")
+                created_pglogical = True
+            assert await pglogical_role_status(pool, "pglogical") == "legacy"
+        finally:
+            await pool.execute(
+                f"REVOKE ALL ON ALL TABLES IN SCHEMA public FROM {role};"
+            )
+            await pool.execute(f"DROP ROLE IF EXISTS {role};")
+            if created_pglogical:
+                await pool.execute("DROP ROLE pglogical;")
 
 
 # Regression test for the bug where analyze_table_pkeys would return views

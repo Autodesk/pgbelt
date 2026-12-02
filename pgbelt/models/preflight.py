@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from typing import Literal
 from typing import Optional
 
 from pydantic import BaseModel
@@ -106,6 +107,14 @@ class PrecheckSide(BaseModel):
     # pgbelt's pglogical role: the config's pglogical_user. A role named
     # pglogical that pgbelt didn't create isn't touched.
     pglogical_role: Optional[str] = None
+    # Whether that role exists and who created it: absent, pgbelt (has the
+    # comment Setup puts on the role it creates), legacy (no comment but named
+    # pglogical, accepted as older pgbelt versions did) or foreign (no
+    # comment, any other name: someone else's role, which Setup refuses to
+    # use). None in output from older pgbelt versions.
+    pglogical_role_status: Optional[
+        Literal["absent", "pgbelt", "legacy", "foreign"]
+    ] = None
     # Objects that depend on pgbelt's pglogical role and that its cleanup
     # doesn't remove, so DROP ROLE would fail. See pglogical_role_ok.
     pglogical_role_dependencies: list[RoleDependencyInfo] = []
@@ -126,14 +135,19 @@ class PrecheckSide(BaseModel):
     @computed_field
     @property
     def pglogical_role_ok(self) -> bool:
-        """Whether pgbelt's cleanup can drop its pglogical role here.
+        """Whether pgbelt can use its pglogical role here and drop it later.
 
-        Setup's cleanup and teardown revoke the role's privileges on tables and
-        sequences, then drop the role. That fails if anything else depends on
-        it, for example default privileges granted to it with ALTER DEFAULT
-        PRIVILEGES.
+        False if a role with the configured name exists that pgbelt didn't
+        create (Setup refuses to use it), or if objects depend on the role:
+        Setup's cleanup and teardown revoke the role's privileges on tables
+        and sequences, then drop the role, which fails if anything else
+        depends on it, for example default privileges granted to it with
+        ALTER DEFAULT PRIVILEGES.
         """
-        return not self.pglogical_role_dependencies
+        return (
+            self.pglogical_role_status != "foreign"
+            and not self.pglogical_role_dependencies
+        )
 
     @computed_field
     @property

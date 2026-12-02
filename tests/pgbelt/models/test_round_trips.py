@@ -457,6 +457,22 @@ class TestPrecheckResult:
         side = self._make_side()
         assert side.pglogical_role_ok is True
 
+    def test_pglogical_role_status_round_trip(self):
+        src = self._make_side()
+        src.pglogical_role_status = "foreign"
+        dst = self._make_side()
+        dst.pglogical_role_status = "legacy"
+        result = PrecheckResult(success=True, src=src, dst=dst, **BASE_KWARGS)
+        restored = _round_trip(PrecheckResult, result)
+        # Someone else's role with the configured name: Setup refuses it.
+        assert restored.src.pglogical_role_status == "foreign"
+        assert restored.src.pglogical_role_ok is False
+        # An unmarked role named pglogical is accepted (legacy support).
+        assert restored.dst.pglogical_role_status == "legacy"
+        assert restored.dst.pglogical_role_ok is True
+        # Output from older pgbelt versions has no status.
+        assert self._make_side().pglogical_role_status is None
+
     def test_pglogical_role_dependencies_round_trip(self):
         src = self._make_side()
         src.pglogical_role_dependencies = [

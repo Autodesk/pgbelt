@@ -1,6 +1,7 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from logging import Logger
+from typing import Literal
 
 from asyncpg import Pool
 from asyncpg.exceptions import DuplicateObjectError
@@ -18,9 +19,51 @@ from asyncpg.exceptions import UniqueViolationError
 SHARED_OBJECTS_LOCK_KEY = 7_406_171_123
 
 
+# Comment Setup puts on the pglogical role it creates, so pgbelt can tell its
+# own role from another role that only has the same name.
+PGBELT_ROLE_COMMENT = "pglogical role created by pgbelt"
+# Before pgbelt marked its role, it always named it pglogical. Legacy support:
+# a role with that name and no marker is treated as pgbelt's, as it always
+# was, so migrations set up by an older pgbelt version keep working.
+LEGACY_PGLOGICAL_ROLE = "pglogical"
+
+# absent: no role with that name. pgbelt: created by pgbelt (marked).
+# legacy: unmarked, named pglogical. foreign: unmarked, any other name, so
+# someone else's role, which pgbelt never uses, changes or drops.
+RoleStatus = Literal["absent", "pgbelt", "legacy", "foreign"]
+
+
+class PglogicalRoleTakenError(Exception):
+    """The configured pglogical role exists and pgbelt didn't create it."""
+
+
 def quote_role(role: str) -> str:
     """Quote a role name for use as an identifier in SQL."""
     return '"' + role.replace('"', '""') + '"'
+
+
+async def pglogical_role_status(pool: Pool, role: str) -> RoleStatus:
+    """Whether pgbelt's pglogical role (``role``) exists and who created it."""
+    row = await pool.fetchrow(
+        "SELECT shobj_description(oid, 'pg_authid') AS comment "
+        "FROM pg_roles WHERE rolname = $1;",
+        role,
+    )
+    if row is None:
+        return "absent"
+    if row["comment"] == PGBELT_ROLE_COMMENT:
+        return "pgbelt"
+    if role == LEGACY_PGLOGICAL_ROLE:
+        return "legacy"
+    return "foreign"
+
+
+def role_taken_message(role: str) -> str:
+    return (
+        f"Role {role} already exists and wasn't created by pgbelt, so pgbelt "
+        f"won't use, change or drop it. Set pglogical_user to a name that "
+        f"isn't taken, or drop the role {role} if nothing needs it."
+    )
 
 
 @asynccontextmanager
@@ -55,15 +98,29 @@ async def _configure_pgl(
     pool: Pool, pgl_pw: str, logger: Logger, owner_user: str, role: str
 ) -> None:
     logger.info(f"Creating pglogical user {role} and extension...")
-    async with pool.acquire() as conn:
-        async with conn.transaction():
-            try:
+    try:
+        async with pool.acquire() as conn:
+            async with conn.transaction():
                 await conn.execute(
                     f"CREATE ROLE {quote_role(role)} LOGIN ENCRYPTED PASSWORD '{pgl_pw}';"
                 )
+                await conn.execute(
+                    f"COMMENT ON ROLE {quote_role(role)} IS '{PGBELT_ROLE_COMMENT}';"
+                )
                 logger.debug(f"pglogical user {role} created")
-            except DuplicateObjectError:
-                logger.debug(f"pglogical user {role} already created")
+    except DuplicateObjectError:
+        # Check before granting anything: a role someone else created must
+        # not get pgbelt's privileges.
+        status = await pglogical_role_status(pool, role)
+        if status == "foreign":
+            raise PglogicalRoleTakenError(role_taken_message(role))
+        if status == "legacy":
+            logger.warning(
+                f"pglogical user {role} already exists without pgbelt's marker. "
+                f"Using it, as older pgbelt versions did (legacy support)."
+            )
+        else:
+            logger.debug(f"pglogical user {role} already created")
 
     # Check if the database is RDS
     async with pool.acquire() as conn:
@@ -311,6 +368,12 @@ async def revoke_pgl(
     and drop the role unless drop_role is False. Only this role is touched: a
     role named pglogical that pgbelt didn't create is left alone.
     """
+    if await pglogical_role_status(pool, role) == "foreign":
+        logger.warning(
+            f"Not revoking from or dropping role {role}: pgbelt didn't create it."
+        )
+        return
+
     logger.info(f"Revoking data access permissions from {role}...")
     async with pool.acquire() as conn:
         async with conn.transaction():
