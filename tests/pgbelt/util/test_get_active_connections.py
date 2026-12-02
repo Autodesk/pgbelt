@@ -66,3 +66,21 @@ async def test_groups_by_user_and_application_name():
         {"usename": "pglogical", "application_name": "pg1_pg2_copy", "count": 1},
         {"usename": "pglogical", "application_name": "", "count": 2},
     ]
+
+
+def test_connections_tags_pgbelt_users():
+    from types import SimpleNamespace
+
+    from pgbelt.cmd.connections import _tag_pgbelt_users
+
+    side = SimpleNamespace(
+        owner_user=SimpleNamespace(name="owner"),
+        pglogical_user=SimpleNamespace(name="pglogical"),
+    )
+    groups = [
+        {"usename": "owner", "application_name": "", "count": 1},
+        {"usename": "pglogical", "application_name": "pg1_pg2_copy", "count": 1},
+        {"usename": "app", "application_name": "web", "count": 3},
+    ]
+    _tag_pgbelt_users(groups, side)
+    assert [g["pgbelt_user"] for g in groups] == ["owner", "pglogical", None]

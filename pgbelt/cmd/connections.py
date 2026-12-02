@@ -51,6 +51,13 @@ async def _print_connections_table(results: list[dict[str, str]]) -> list[list[s
     return table
 
 
+def _tag_pgbelt_users(connections: list[dict], side) -> None:
+    """Mark each group whose user is this side's owner or pglogical user."""
+    names = {side.owner_user.name: "owner", side.pglogical_user.name: "pglogical"}
+    for c in connections:
+        c["pgbelt_user"] = names.get(c["usename"])
+
+
 @run_with_configs(results_callback=_print_connections_table, expand_schemas=False)
 async def connections(
     conf_future: Awaitable[DbupgradeConfig],
@@ -114,6 +121,8 @@ async def connections(
         )
 
         src_connections, dst_connections = result
+        _tag_pgbelt_users(src_connections["connections"], conf.src)
+        _tag_pgbelt_users(dst_connections["connections"], conf.dst)
 
         return {
             "db": conf.db,

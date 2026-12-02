@@ -71,6 +71,7 @@ def _connection_groups(raw: list[dict] | None) -> list[ConnectionGroup]:
             user=c["usename"],
             application_name=c.get("application_name") or "",
             count=c["count"],
+            pgbelt_user=c.get("pgbelt_user"),
         )
         for c in raw or []
     ]

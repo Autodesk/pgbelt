@@ -321,6 +321,7 @@ class TestBuildJsonOutputRichModels:
                             "usename": "pglogical",
                             "application_name": "pg1_pg2_copy",
                             "count": 1,
+                            "pgbelt_user": "pglogical",
                         },
                     ],
                 }
@@ -334,6 +335,8 @@ class TestBuildJsonOutputRichModels:
             ("owner", "", 1),
             ("pglogical", "pg1_pg2_copy", 1),
         ]
+        assert groups[1].pgbelt_user == "pglogical"
+        assert groups[0].pgbelt_user is None
         assert result.results[0].source.by_user_and_application[0].user == "app_owner"
 
     def test_connections_multi_db(self):
