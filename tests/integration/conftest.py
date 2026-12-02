@@ -36,7 +36,9 @@ async def _create_dbupgradeconfigs() -> dict[str, DbupgradeConfig]:
         # We will create the owner_user in the DBs via the integration test setup.
         # Due to issue #440, we're adding a special character to the password to ensure this still works.
         "owner_user": User(name="owner", pw="owner#password"),
-        "pglogical_user": User(name="pglogical", pw="pglogicalpassword"),
+        # pgbelt's own pglogical role. The default name is pgbelt; the tests
+        # also add an unrelated role named pglogical that pgbelt must not touch.
+        "pglogical_user": User(name="pgbelt", pw="pglogicalpassword"),
         "db": "testdb",
     }
 

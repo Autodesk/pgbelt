@@ -13,8 +13,8 @@ from typer import Option
 
 
 # TODO this should be configurable, add a PgbeltConfig or something
+# The config's root user and pglogical user are always kept too.
 NO_DISABLE = [
-    "pglogical",
     "postgres",
     "datadog",
     "monitoring",
@@ -105,7 +105,8 @@ async def revoke_logins(
     Discovers all users who can log in and revokes their permission.
     Stateless — queries pg_roles each time rather than caching a user list.
 
-    Always excludes built-in service accounts (pglogical, rdsadmin, monitoring, etc.).
+    Always excludes the config's root and pglogical users and built-in service
+    accounts (rdsadmin, monitoring, etc.).
     Use --exclude-user to exclude additional specific usernames.
     Use --exclude-pattern to exclude usernames matching SQL LIKE patterns (e.g. '%%repuser%%').
 
@@ -118,7 +119,10 @@ async def revoke_logins(
     merged_users, compiled_patterns = _build_exclusions(
         conf, exclude_users, exclude_patterns
     )
-    skip_set = set(NO_DISABLE) | {conf.src.root_user.name}
+    skip_set = set(NO_DISABLE) | {
+        conf.src.root_user.name,
+        conf.src.pglogical_user.name,
+    }
 
     async with create_pool(conf.src.root_uri, min_size=1) as pool:
         login_roles = await get_login_users(pool, logger)
@@ -162,7 +166,10 @@ async def restore_logins(
     merged_users, compiled_patterns = _build_exclusions(
         conf, exclude_users, exclude_patterns
     )
-    skip_set = set(NO_DISABLE) | {conf.src.root_user.name}
+    skip_set = set(NO_DISABLE) | {
+        conf.src.root_user.name,
+        conf.src.pglogical_user.name,
+    }
 
     async with create_pool(conf.src.root_uri, min_size=1) as pool:
         nologin_roles = await get_nologin_users(pool, logger)

@@ -82,10 +82,20 @@ async def teardown(
 
         src_unused, dst_unused = await gather(
             teardown_shared_pglogical(
-                src_root_pool, "pg1", conf.tables, conf.schema_name, src_logger
+                src_root_pool,
+                "pg1",
+                conf.tables,
+                conf.schema_name,
+                src_logger,
+                conf.src.pglogical_user.name,
             ),
             teardown_shared_pglogical(
-                dst_root_pool, "pg2", conf.tables, conf.schema_name, dst_logger
+                dst_root_pool,
+                "pg2",
+                conf.tables,
+                conf.schema_name,
+                dst_logger,
+                conf.dst.pglogical_user.name,
             ),
         )
 
@@ -127,7 +137,13 @@ async def cleanup_previous_config(
     conf = await config_future
     async with create_pool(conf.src.root_uri, min_size=1) as src_pool:
         logger = get_logger(conf.db, conf.dc, "cleanup.src")
-        await cleanup_all_pglogical(src_pool, conf.tables, conf.schema_name, logger)
+        await cleanup_all_pglogical(
+            src_pool,
+            conf.tables,
+            conf.schema_name,
+            logger,
+            conf.src.pglogical_user.name,
+        )
 
         if full:
             await sleep(15)

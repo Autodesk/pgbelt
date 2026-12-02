@@ -96,6 +96,35 @@ async def _test_check_connectivity(configs: dict[str, DbupgradeConfig]):
     await _check_status(configs, "unconfigured", "unconfigured")
 
 
+# A role named pglogical that pgbelt didn't create, with default privileges
+# granted to it, like one left by another tool. pgbelt uses its own role (the
+# config's pglogical_user) and must leave this one alone.
+FOREIGN_PGLOGICAL_ROLE = "pglogical"
+
+
+async def _add_foreign_pglogical_role(configs: dict[str, DbupgradeConfig]):
+    for config in configs.values():
+        async with create_pool(config.src.root_uri, min_size=1) as pool:
+            await pool.execute(f"""DO $$ BEGIN
+                IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{FOREIGN_PGLOGICAL_ROLE}')
+                THEN CREATE ROLE {FOREIGN_PGLOGICAL_ROLE} LOGIN PASSWORD 'foreignpw';
+                END IF; END $$;""")
+            for schema in config.schema_names:
+                await pool.execute(
+                    f"ALTER DEFAULT PRIVILEGES FOR ROLE {config.src.owner_user.name} "
+                    f"IN SCHEMA {schema} GRANT SELECT ON TABLES TO {FOREIGN_PGLOGICAL_ROLE};"
+                )
+
+
+async def _foreign_pglogical_default_acls(config: DbupgradeConfig) -> int:
+    async with create_pool(config.src.root_uri, min_size=1) as pool:
+        return await pool.fetchval(
+            """SELECT count(*) FROM pg_default_acl d, aclexplode(d.defaclacl) a
+            WHERE a.grantee = (SELECT oid FROM pg_roles WHERE rolname = $1);""",
+            FOREIGN_PGLOGICAL_ROLE,
+        )
+
+
 async def _test_precheck(configs: dict[str, DbupgradeConfig]):
     # Run precheck and make sure all green, no red
     pgbelt.cmd.preflight.echo = Mock()
@@ -252,7 +281,9 @@ async def _test_revoke_logins(configs: dict[str, DbupgradeConfig]):
     # Expected outcome:
     #   revoked  -> svc_monitor (not excluded, not in NO_DISABLE)
     #   intact   -> owner (config exclude), appuser_alpha/beta (pattern exclude)
-    #   intact   -> postgres, pglogical, etc. (NO_DISABLE / root / pglogical users)
+    #   intact   -> postgres and pgbelt's pglogical user (NO_DISABLE / root /
+    #               pglogical users)
+    #   revoked  -> the foreign pglogical role, like any other login role
     for c in configs.values():
         c.exclude_users = ["owner"]
         await c.save()
@@ -283,10 +314,15 @@ async def _test_revoke_logins(configs: dict[str, DbupgradeConfig]):
     ), "appuser_beta excluded by pattern, should keep login"
 
     # Built-in / NO_DISABLE / infrastructure roles must be untouched
-    for role_name in ["postgres", "pglogical"]:
+    for role_name in ["postgres", first_config.src.pglogical_user.name]:
         assert login_status.get(role_name) == pre_login.get(
             role_name
         ), f"{role_name} should not have been touched by revoke"
+
+    # A role named pglogical is only kept when it's the config's pglogical user
+    assert (
+        login_status[FOREIGN_PGLOGICAL_ROLE] is False
+    ), "the foreign pglogical role isn't pgbelt's, so it should be revoked"
 
     # -- Phase 2: restore ------------------------------------------------------
     # restore_logins should re-enable login for every user that revoke discovered
@@ -687,7 +723,8 @@ async def _test_teardown_one_schema(configs: dict[str, DbupgradeConfig]):
             )
             assert (
                 await pool.fetchval(
-                    "SELECT count(*) FROM pg_roles WHERE rolname = 'pglogical';"
+                    "SELECT count(*) FROM pg_roles WHERE rolname = $1;",
+                    config.src.pglogical_user.name,
                 )
                 == 1
             )
@@ -724,6 +761,28 @@ async def _test_teardown_full(configs: dict[str, DbupgradeConfig]):
     # TODO: test that the appropriate teardown steps were run for a full teardown
 
     await _check_status(configs, "unconfigured", "unconfigured")
+    await _check_foreign_pglogical_role_untouched(configs)
+
+
+async def _check_foreign_pglogical_role_untouched(
+    configs: dict[str, DbupgradeConfig],
+):
+    """
+    pgbelt dropped its own pglogical role and left the foreign role named
+    pglogical, and the default privileges granted to it, alone.
+    """
+    for config in configs.values():
+        async with create_pool(config.src.root_uri, min_size=1) as pool:
+            roles = {
+                r["rolname"]
+                for r in await pool.fetch(
+                    "SELECT rolname FROM pg_roles WHERE rolname = ANY($1::text[]);",
+                    [config.src.pglogical_user.name, FOREIGN_PGLOGICAL_ROLE],
+                )
+            }
+        assert config.src.pglogical_user.name not in roles
+        assert FOREIGN_PGLOGICAL_ROLE in roles
+        assert await _foreign_pglogical_default_acls(config) == len(config.schema_names)
 
 
 async def _test_main_workflow(configs: dict[str, DbupgradeConfig]):
@@ -743,6 +802,7 @@ async def _test_main_workflow(configs: dict[str, DbupgradeConfig]):
     """
 
     await _test_check_connectivity(configs)
+    await _add_foreign_pglogical_role(configs)
     await _test_precheck(configs)
     await _test_precheck_extension_tables(configs)
     await _test_setup(configs)

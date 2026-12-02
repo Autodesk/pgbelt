@@ -878,40 +878,41 @@ async def enable_login_users(pool: Pool, users: list[str], logger: Logger) -> No
                 await conn.execute(f'ALTER ROLE "{user}" WITH LOGIN;')
 
 
-# Objects in this database (or shared objects, dbid 0) that depend on the
-# pglogical role and that pgbelt's cleanup doesn't remove. Setup's cleanup and
-# teardown revoke the role's privileges on tables and sequences and then drop
-# the role, so anything else, for example default privileges granted to it
-# with ALTER DEFAULT PRIVILEGES, makes DROP ROLE pglogical fail with "role
-# "pglogical" cannot be dropped because some objects depend on it". fix is a
-# statement that removes the dependency, where there's a simple one.
+# Objects in this database (or shared objects, dbid 0) that depend on pgbelt's
+# pglogical role ($1, the config's pglogical_user) and that pgbelt's cleanup
+# doesn't remove. Setup's cleanup and teardown revoke the role's privileges on
+# tables and sequences and then drop the role, so anything else, for example
+# default privileges granted to it with ALTER DEFAULT PRIVILEGES, makes DROP
+# ROLE fail with "cannot be dropped because some objects depend on it". fix is
+# a statement that removes the dependency, where there's a simple one.
 PGLOGICAL_ROLE_DEPENDENCIES_QUERY = """
 SELECT
   pg_describe_object(d.classid, d.objid, d.objsubid) AS object,
   d.deptype,
   CASE
     WHEN d.classid = 'pg_default_acl'::regclass THEN format(
-      'ALTER DEFAULT PRIVILEGES FOR ROLE %s%s REVOKE ALL ON %s FROM pglogical;',
+      'ALTER DEFAULT PRIVILEGES FOR ROLE %s%s REVOKE ALL ON %s FROM %I;',
       da.defaclrole::regrole,
       CASE WHEN da.defaclnamespace <> 0
         THEN ' IN SCHEMA ' || quote_ident(dn.nspname) ELSE '' END,
       CASE da.defaclobjtype
         WHEN 'r' THEN 'TABLES' WHEN 'S' THEN 'SEQUENCES' WHEN 'f' THEN 'FUNCTIONS'
         WHEN 'T' THEN 'TYPES' WHEN 'n' THEN 'SCHEMAS'
-      END)
+      END,
+      $1::text)
     WHEN d.classid = 'pg_namespace'::regclass AND d.deptype = 'a' THEN format(
-      'REVOKE ALL ON SCHEMA %I FROM pglogical;',
-      (SELECT nspname FROM pg_namespace WHERE oid = d.objid))
+      'REVOKE ALL ON SCHEMA %I FROM %I;',
+      (SELECT nspname FROM pg_namespace WHERE oid = d.objid), $1::text)
     WHEN d.classid = 'pg_database'::regclass AND d.deptype = 'a' THEN format(
-      'REVOKE ALL ON DATABASE %I FROM pglogical;',
-      (SELECT datname FROM pg_database WHERE oid = d.objid))
+      'REVOKE ALL ON DATABASE %I FROM %I;',
+      (SELECT datname FROM pg_database WHERE oid = d.objid), $1::text)
   END AS fix
 FROM pg_shdepend d
 LEFT JOIN pg_default_acl da
   ON d.classid = 'pg_default_acl'::regclass AND da.oid = d.objid
 LEFT JOIN pg_namespace dn ON dn.oid = da.defaclnamespace
 WHERE d.refclassid = 'pg_authid'::regclass
-  AND d.refobjid = (SELECT oid FROM pg_roles WHERE rolname = 'pglogical')
+  AND d.refobjid = (SELECT oid FROM pg_roles WHERE rolname = $1)
   AND d.dbid IN (0, (SELECT oid FROM pg_database WHERE datname = current_database()))
   AND NOT (d.classid = 'pg_class'::regclass AND d.deptype = 'a')
 ORDER BY 1;
@@ -923,7 +924,7 @@ PGLOGICAL_ROLE_DEPENDENCIES_IN_OTHER_DATABASES_QUERY = """
 SELECT count(*)
 FROM pg_shdepend d
 WHERE d.refclassid = 'pg_authid'::regclass
-  AND d.refobjid = (SELECT oid FROM pg_roles WHERE rolname = 'pglogical')
+  AND d.refobjid = (SELECT oid FROM pg_roles WHERE rolname = $1)
   AND d.dbid NOT IN (0, (SELECT oid FROM pg_database WHERE datname = current_database()));
 """
 
@@ -936,6 +937,7 @@ async def precheck_info(
     target_sequences: list[str],
     schema: str,
     logger: Logger,
+    pglogical_role: str,
 ) -> dict:
     """
     Return a dictionary of information about the database used to determine
@@ -1068,11 +1070,12 @@ async def precheck_info(
         """
     )
 
+    result["pglogical_role"] = pglogical_role
     result["pglogical_role_dependencies"] = await pool.fetch(
-        PGLOGICAL_ROLE_DEPENDENCIES_QUERY
+        PGLOGICAL_ROLE_DEPENDENCIES_QUERY, pglogical_role
     )
     result["pglogical_role_dependencies_in_other_databases"] = await pool.fetchval(
-        PGLOGICAL_ROLE_DEPENDENCIES_IN_OTHER_DATABASES_QUERY
+        PGLOGICAL_ROLE_DEPENDENCIES_IN_OTHER_DATABASES_QUERY, pglogical_role
     )
 
     result["qpm_plan_counts"] = await get_qpm_plan_counts(pool, logger)

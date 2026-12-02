@@ -103,9 +103,11 @@ class PrecheckSide(BaseModel):
     # Managed plan count per status from apg_plan_mgmt.dba_plans, when Aurora
     # query plan management is installed. None otherwise.
     qpm_plan_counts: Optional[dict[str, int]] = None
-    # Objects that depend on the pglogical role and that pgbelt's cleanup
-    # doesn't remove, so DROP ROLE pglogical would fail. See
-    # pglogical_role_ok.
+    # pgbelt's pglogical role: the config's pglogical_user. A role named
+    # pglogical that pgbelt didn't create isn't touched.
+    pglogical_role: Optional[str] = None
+    # Objects that depend on pgbelt's pglogical role and that its cleanup
+    # doesn't remove, so DROP ROLE would fail. See pglogical_role_ok.
     pglogical_role_dependencies: list[RoleDependencyInfo] = []
     # Dependencies on the pglogical role in other databases of the cluster.
     # Only counted: they can belong to another migration.
@@ -124,12 +126,12 @@ class PrecheckSide(BaseModel):
     @computed_field
     @property
     def pglogical_role_ok(self) -> bool:
-        """Whether pgbelt's cleanup can drop the pglogical role here.
+        """Whether pgbelt's cleanup can drop its pglogical role here.
 
         Setup's cleanup and teardown revoke the role's privileges on tables and
-        sequences, then run DROP ROLE pglogical. That fails if anything else
-        depends on the role, for example default privileges granted to it
-        with ALTER DEFAULT PRIVILEGES.
+        sequences, then drop the role. That fails if anything else depends on
+        it, for example default privileges granted to it with ALTER DEFAULT
+        PRIVILEGES.
         """
         return not self.pglogical_role_dependencies
 

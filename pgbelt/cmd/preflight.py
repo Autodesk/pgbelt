@@ -374,7 +374,7 @@ def _qpm_line(side: dict) -> str:
 
 
 def _pglogical_role_lines(side: dict) -> str:
-    """Objects that depend on the pglogical role and block pgbelt's cleanup.
+    """Objects that depend on pgbelt's pglogical role and block its cleanup.
 
     Setup's cleanup and teardown revoke the role's privileges on tables and
     sequences, then drop the role. Anything listed here makes that fail, so
@@ -383,9 +383,11 @@ def _pglogical_role_lines(side: dict) -> str:
     deps = side.get("pglogical_role_dependencies") or []
     if not deps:
         return ""
+    role = side.get("pglogical_role") or "pglogical"
     lines = [
         style(
-            "\npglogical role: objects that would block DROP ROLE pglogical", "red"
+            f"\npglogical role {role}: objects that would block DROP ROLE {role}",
+            "red",
         )
     ]
     for d in deps:
@@ -711,6 +713,7 @@ async def precheck(config_future: Awaitable[DbupgradeConfig]) -> dict:
             conf.sequences,
             conf.schema_name,
             src_logger,
+            conf.src.pglogical_user.name,
         )
         result["src"]["pkeys"], _, _ = await analyze_table_pkeys(
             src_owner_pool, conf.schema_name, src_logger
@@ -726,6 +729,7 @@ async def precheck(config_future: Awaitable[DbupgradeConfig]) -> dict:
             conf.sequences,
             conf.schema_name,
             dst_logger,
+            conf.dst.pglogical_user.name,
         )
         # No need to analyze pkeys for the destination database (we use this to determine replication method in only the forward case).
         result["dst"]["schema"] = conf.schema_name
