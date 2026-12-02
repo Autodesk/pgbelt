@@ -19,6 +19,7 @@ from pgbelt.models.base import CommandError
 from pgbelt.models.base import CommandResult
 from pgbelt.models.connectivity import ConnectivityCheckResult
 from pgbelt.models.connectivity import ConnectivityCheckRow
+from pgbelt.models.connections import ConnectionGroup
 from pgbelt.models.connections import ConnectionsResult
 from pgbelt.models.connections import ConnectionsRow
 from pgbelt.models.connections import ConnectionsSide
@@ -64,6 +65,18 @@ def _build_connectivity_result(
     )
 
 
+def _connection_groups(raw: list[dict] | None) -> list[ConnectionGroup]:
+    return [
+        ConnectionGroup(
+            user=c["usename"],
+            application_name=c.get("application_name") or "",
+            count=c["count"],
+            pgbelt_user=c.get("pgbelt_user"),
+        )
+        for c in raw or []
+    ]
+
+
 def _build_connections_result(
     results: list[dict], base_kwargs: dict
 ) -> ConnectionsResult:
@@ -77,10 +90,16 @@ def _build_connections_result(
                 source=ConnectionsSide(
                     total_connections=r["src_count"],
                     by_user=r.get("src_usernames", {}),
+                    by_user_and_application=_connection_groups(
+                        r.get("src_connections")
+                    ),
                 ),
                 destination=ConnectionsSide(
                     total_connections=r["dst_count"],
                     by_user=r.get("dst_usernames", {}),
+                    by_user_and_application=_connection_groups(
+                        r.get("dst_connections")
+                    ),
                 ),
             )
         )

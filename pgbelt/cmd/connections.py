@@ -51,6 +51,13 @@ async def _print_connections_table(results: list[dict[str, str]]) -> list[list[s
     return table
 
 
+def _tag_pgbelt_users(connections: list[dict], side) -> None:
+    """Mark each group whose user is this side's owner or pglogical user."""
+    names = {side.owner_user.name: "owner", side.pglogical_user.name: "pglogical"}
+    for c in connections:
+        c["pgbelt_user"] = names.get(c["usename"])
+
+
 @run_with_configs(results_callback=_print_connections_table, expand_schemas=False)
 async def connections(
     conf_future: Awaitable[DbupgradeConfig],
@@ -58,7 +65,7 @@ async def connections(
         [],
         "--exclude-user",
         "-e",
-        help="Additional usernames to exclude (can be repeated). Always excludes rdsadmin and postgres.",
+        help="Additional usernames to exclude (can be repeated). Always excludes rdsadmin, postgres and the config's root user.",
     ),
     exclude_patterns: list[str] = Option(
         [],
@@ -72,7 +79,8 @@ async def connections(
     Displays the connection count and list of connected usernames for both source
     and destination databases.
 
-    Always excludes 'rdsadmin' and 'postgres' users from the count.
+    Always excludes 'rdsadmin', 'postgres', the config's root user (which this
+    check connects as) and this check's own session from the count.
     Use --exclude-user to exclude additional specific usernames.
     Use --exclude-pattern to exclude usernames matching LIKE patterns (e.g. '%%repuser%%').
 
@@ -101,16 +109,20 @@ async def connections(
                 src_logger,
                 exclude_users=all_exclude_users or None,
                 exclude_patterns=all_exclude_patterns or None,
+                root_user=conf.src.root_user.name,
             ),
             get_active_connections(
                 dst_pool,
                 dst_logger,
                 exclude_users=all_exclude_users or None,
                 exclude_patterns=all_exclude_patterns or None,
+                root_user=conf.dst.root_user.name,
             ),
         )
 
         src_connections, dst_connections = result
+        _tag_pgbelt_users(src_connections["connections"], conf.src)
+        _tag_pgbelt_users(dst_connections["connections"], conf.dst)
 
         return {
             "db": conf.db,
@@ -118,6 +130,8 @@ async def connections(
             "src_usernames": src_connections["usernames"],
             "dst_count": dst_connections["count"],
             "dst_usernames": dst_connections["usernames"],
+            "src_connections": src_connections["connections"],
+            "dst_connections": dst_connections["connections"],
         }
     finally:
         await gather(*[p.close() for p in pools])

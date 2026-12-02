@@ -300,6 +300,45 @@ class TestBuildJsonOutputRichModels:
         assert result.results[0].source.by_user == {"app_owner": 3, "reporting": 2}
         assert result.results[0].destination.total_connections == 1
 
+    def test_connections_by_user_and_application(self):
+        output = _build_json_output(
+            command_name="connections",
+            dc="dc1",
+            db="db1",
+            results=[
+                {
+                    "db": "db1",
+                    "src_count": 1,
+                    "src_usernames": {"app_owner": 1},
+                    "src_connections": [
+                        {"usename": "app_owner", "application_name": "", "count": 1}
+                    ],
+                    "dst_count": 2,
+                    "dst_usernames": {"owner": 1, "pglogical": 1},
+                    "dst_connections": [
+                        {"usename": "owner", "application_name": "", "count": 1},
+                        {
+                            "usename": "pglogical",
+                            "application_name": "pg1_pg2_copy",
+                            "count": 1,
+                            "pgbelt_user": "pglogical",
+                        },
+                    ],
+                }
+            ],
+            success=True,
+            duration_ms=100,
+        )
+        result = ConnectionsResult.model_validate_json(output)
+        groups = result.results[0].destination.by_user_and_application
+        assert [(g.user, g.application_name, g.count) for g in groups] == [
+            ("owner", "", 1),
+            ("pglogical", "pg1_pg2_copy", 1),
+        ]
+        assert groups[1].pgbelt_user == "pglogical"
+        assert groups[0].pgbelt_user is None
+        assert result.results[0].source.by_user_and_application[0].user == "app_owner"
+
     def test_connections_multi_db(self):
         output = _build_json_output(
             command_name="connections",
