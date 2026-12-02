@@ -986,11 +986,15 @@ async def precheck_info(
         if u[0] == owner_name:
             result["users"]["owner"] = u
 
+    # default_version is the version of the extension's files installed on the
+    # server. A minor engine upgrade can change it without updating the
+    # installed extension (extversion), see PrecheckSide.pglogical_version_ok.
     result["extensions"] = await pool.fetch(
         """
-        SELECT extname
-        FROM pg_extension
-        ORDER BY extname;
+        SELECT e.extname, e.extversion, a.default_version
+        FROM pg_extension e
+        LEFT JOIN pg_available_extensions a ON a.name = e.extname
+        ORDER BY e.extname;
         """
     )
 

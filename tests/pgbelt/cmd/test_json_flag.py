@@ -548,6 +548,49 @@ class TestBuildJsonOutputRichModels:
         assert result.src.tables[0].has_primary_key is True
         assert len(result.src.sequences) == 1
 
+    def test_precheck_reports_pglogical_versions(self):
+        def side(pglogical_version):
+            return {
+                "db": "db1",
+                "server_version": "14.22",
+                "max_replication_slots": "10",
+                "max_worker_processes": "10",
+                "max_wal_senders": "10",
+                "shared_preload_libraries": ["pglogical", "pg_stat_statements"],
+                "rds.logical_replication": "on",
+                "schema": "public",
+                "users": {},
+                "tables": [],
+                "sequences": [],
+                "extensions": [
+                    {
+                        "extname": "pglogical",
+                        "extversion": pglogical_version,
+                        "default_version": "2.4.8",
+                    },
+                    {
+                        "extname": "uuid-ossp",
+                        "extversion": "1.1",
+                        "default_version": "1.1",
+                    },
+                ],
+            }
+
+        output = _build_json_output(
+            command_name="precheck",
+            dc="dc1",
+            db="db1",
+            results=[{"src": side("2.4.5"), "dst": side("2.4.8")}],
+            success=True,
+            duration_ms=500,
+        )
+        result = PrecheckResult.model_validate_json(output)
+        assert result.src.pglogical_version_ok is False
+        assert result.dst.pglogical_version_ok is True
+        assert result.extensions_match is True
+        pglogical = result.src.extensions[0]
+        assert (pglogical.extversion, pglogical.default_version) == ("2.4.5", "2.4.8")
+
     def test_sync_sequences(self):
         output = _build_json_output(
             command_name="sync-sequences",

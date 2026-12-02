@@ -244,7 +244,15 @@ def _build_precheck_side(
     ]
 
     extensions = [
-        ExtensionInfo(extname=e["extname"] if not isinstance(e, str) else e)
+        (
+            ExtensionInfo(extname=e)
+            if isinstance(e, str)
+            else ExtensionInfo(
+                extname=e["extname"],
+                extversion=e.get("extversion"),
+                default_version=e.get("default_version"),
+            )
+        )
         for e in raw.get("extensions", [])
     ]
 
