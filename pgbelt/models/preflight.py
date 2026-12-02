@@ -56,9 +56,16 @@ class TableReplicationInfo(BaseModel):
 
 
 class ExtensionInfo(BaseModel):
-    """Installed Postgres extension."""
+    """Installed Postgres extension.
+
+    ``extversion`` is the installed version and ``default_version`` the
+    version of the extension's files on the server. Both are None in output
+    from older pgbelt versions.
+    """
 
     extname: str
+    extversion: Optional[str] = None
+    default_version: Optional[str] = None
     in_other_side: Optional[bool] = None
 
 
@@ -99,6 +106,28 @@ class PrecheckSide(BaseModel):
             "pglogical" in self.shared_preload_libraries
             and "pg_stat_statements" in self.shared_preload_libraries
         )
+
+    @computed_field
+    @property
+    def pglogical_version_ok(self) -> Optional[bool]:
+        """Whether the installed pglogical extension matches the server's files.
+
+        When they differ, pglogical's manager runs ``ALTER EXTENSION pglogical
+        UPDATE`` at startup. Where that fails (on Aurora: ``must be owner of
+        extension pglogical``), the manager exits and restarts every few
+        minutes, so this database can't run pglogical subscriptions: back
+        replication on a source, forward replication on a destination.
+
+        True when the versions match, or pglogical isn't installed (Setup
+        creates it at the default version). None when the versions aren't
+        known, for example in output from older pgbelt versions.
+        """
+        ext = next((e for e in self.extensions if e.extname == "pglogical"), None)
+        if ext is None:
+            return True
+        if ext.extversion is None or ext.default_version is None:
+            return None
+        return ext.extversion == ext.default_version
 
 
 class PrecheckResult(CommandResult):

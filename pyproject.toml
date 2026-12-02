@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "pgbelt"
-version = "0.22.0"
+version = "1.2.0"
 description = "A CLI tool used to manage Postgres data migrations from beginning to end, for a single database or a fleet, leveraging pglogical replication."
 authors = ["Varjitt Jeeva <varjitt.jeeva@autodesk.com>"]
 readme = "README.md"
@@ -28,7 +28,7 @@ safety = "^3.8.1"
 mypy = "^2.4"
 xdoctest = {extras = ["colors"], version = "^1.3.2"}
 flake8-bandit = "~4.1.1"
-flake8-bugbear = ">=21.9.2"
+flake8-bugbear = ">=26.11.16"
 flake8-docstrings = "^1.6.0"
 flake8-rst-docstrings = "^0.4.0"
 pep8-naming = "^0.15.1"

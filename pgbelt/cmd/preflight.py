@@ -1,7 +1,7 @@
 from asyncio import gather
 from collections.abc import Awaitable
 
-from asyncpg import create_pool
+from pgbelt.util.pool import create_pool
 from pgbelt.cmd.helpers import run_with_configs
 from pgbelt.config.models import DbupgradeConfig
 from pgbelt.util.logs import get_logger
@@ -11,6 +11,32 @@ from pgbelt.util.postgres import precheck_info
 from tabulate import tabulate
 from typer import echo
 from typer import style
+
+
+def _extension_names(extensions: list) -> set[str]:
+    """Names from precheck_info's extension rows (records, dicts or strings)."""
+    return {e if isinstance(e, str) else e["extname"] for e in extensions}
+
+
+def _pglogical_version_cell(extensions: list) -> tuple[str, str]:
+    """Text and color for the pglogical version column.
+
+    Red when the installed pglogical extension doesn't match the version of
+    its files on the server: pglogical's manager tries to update it at
+    startup, and where it can't (Aurora), it can't run subscriptions. See
+    PrecheckSide.pglogical_version_ok.
+    """
+    for e in extensions:
+        if isinstance(e, str) or e["extname"] != "pglogical":
+            continue
+        installed = e.get("extversion")
+        available = e.get("default_version")
+        if installed is None or available is None:
+            return installed or "unknown", "yellow"
+        if installed == available:
+            return installed, "green"
+        return f"{installed} (server has {available})", "red"
+    return "not installed", "green"
 
 
 def _summary_table(
@@ -68,6 +94,7 @@ def _summary_table(
             style("root user ok", "yellow"),
             style("owner user ok", "yellow"),
             style("targeted schema", "yellow"),
+            style("pglogical version", "yellow"),
             style("extensions ok", "yellow"),
         ]
     ]
@@ -111,6 +138,10 @@ def _summary_table(
         if missing:
             shared_preload_libraries = ", ".join(missing) + " are missing!"
 
+        pglogical_version, pglogical_version_color = _pglogical_version_cell(
+            r["extensions"]
+        )
+
         summary_table.append(
             [
                 style(r["db"], "green"),
@@ -152,6 +183,7 @@ def _summary_table(
                 style(root_ok, "green" if root_ok else "red"),
                 style(owner_ok, "green" if owner_ok else "red"),
                 style(r["schema"], "green"),
+                style(pglogical_version, pglogical_version_color),
             ]
         )
 
@@ -162,9 +194,9 @@ def _summary_table(
             if compare_entry is None:
                 summary_table[-1].append(style(False, "red"))
                 continue
-            extensions_ok = all(
-                [e in r["extensions"] for e in compare_entry["extensions"]]
-            ) and all([e in compare_entry["extensions"] for e in r["extensions"]])
+            extensions_ok = _extension_names(r["extensions"]) == _extension_names(
+                compare_entry["extensions"]
+            )
             summary_table[-1].append(
                 style(extensions_ok, "green" if extensions_ok else "red")
             )
@@ -401,13 +433,15 @@ def _extensions_table(
         ]
     ]
 
+    destination_names = _extension_names(destination_extensions)
     for e in source_extensions:
+        in_destination = e["extname"] in destination_names
         extensions_table.append(
             [
                 style(e["extname"], "green"),
                 style(
-                    e in destination_extensions,
-                    "green" if e in destination_extensions else "red",
+                    in_destination,
+                    "green" if in_destination else "red",
                 ),
             ]
         )
@@ -538,7 +572,7 @@ async def _print_prechecks(results: list[dict]) -> list[list]:
         src_tables_table = [
             [
                 style(
-                    "ALERT: Not able to find tables to replicate, check your config's 'schema_name'",
+                    "ALERT: Not able to find tables to replicate, check your config's 'schema_names'",
                     "red",
                 )
             ]
@@ -548,7 +582,7 @@ async def _print_prechecks(results: list[dict]) -> list[list]:
         src_sequences_table = [
             [
                 style(
-                    "ALERT: Not able to find sequences to replicate, check your config's 'schema_name'",
+                    "ALERT: Not able to find sequences to replicate, check your config's 'schema_names'",
                     "red",
                 )
             ]
