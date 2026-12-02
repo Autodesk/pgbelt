@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.1.0](https://github.com/Autodesk/pgbelt/compare/v1.0.0...v1.1.0) (2026-12-02)
+
+
+### Features
+
+* **connections:** leave out the check's own session and the root user ([#1007](https://github.com/Autodesk/pgbelt/issues/1007)) ([219bfbc](https://github.com/Autodesk/pgbelt/commit/219bfbcd38968af1bce706065418419b7c54b536))
+* **precheck:** report pglogical extension versions and flag a mismatch ([#1005](https://github.com/Autodesk/pgbelt/issues/1005)) ([502dc30](https://github.com/Autodesk/pgbelt/commit/502dc30caacde348285f183791c98a18beea51ae))
+
 ## [1.0.0](https://github.com/Autodesk/pgbelt/compare/v0.22.0...v1.0.0) (2026-11-24)
 
 
