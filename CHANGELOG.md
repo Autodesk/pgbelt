@@ -1,5 +1,31 @@
 # Changelog
 
+## [1.2.0](https://github.com/Autodesk/pgbelt/compare/v1.1.0...v1.2.0) (2026-12-02)
+
+
+### Features
+
+* name every connection pgbelt opens application_name pgbelt ([#1009](https://github.com/Autodesk/pgbelt/issues/1009)) ([475adc4](https://github.com/Autodesk/pgbelt/commit/475adc4fb90dfdd4205796f06b010a4ca3609c92))
+
+## [1.1.0](https://github.com/Autodesk/pgbelt/compare/v1.0.0...v1.1.0) (2026-12-02)
+
+
+### Features
+
+* **connections:** leave out the check's own session and the root user ([#1007](https://github.com/Autodesk/pgbelt/issues/1007)) ([219bfbc](https://github.com/Autodesk/pgbelt/commit/219bfbcd38968af1bce706065418419b7c54b536))
+* **precheck:** report pglogical extension versions and flag a mismatch ([#1005](https://github.com/Autodesk/pgbelt/issues/1005)) ([502dc30](https://github.com/Autodesk/pgbelt/commit/502dc30caacde348285f183791c98a18beea51ae))
+
+## [1.0.0](https://github.com/Autodesk/pgbelt/compare/v0.22.0...v1.0.0) (2026-11-24)
+
+
+### ⚠ BREAKING CHANGES
+
+* the schema_name config option is replaced by schema_names in local and remote configs. Replace "schema_name": "app" with "schema_names": ["app"]. Configs that still set schema_name are rejected with an error. Configs that set neither still migrate public.
+
+### Features
+
+* migrate multiple schemas in parallel with schema_names ([#982](https://github.com/Autodesk/pgbelt/issues/982)) ([d09c351](https://github.com/Autodesk/pgbelt/commit/d09c35107479c22baa8b110cc7f20ac79a027ecf))
+
 ## [0.22.0](https://github.com/Autodesk/pgbelt/compare/v0.21.2...v0.22.0) (2026-11-21)
 
 

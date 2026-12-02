@@ -44,7 +44,7 @@ class TestCheckOwnerQuery:
         conn = AsyncMock()
         conn.fetchval.return_value = 1
         with patch(
-            "pgbelt.cmd.convenience.asyncpg.connect",
+            "pgbelt.cmd.convenience.connect",
             new=AsyncMock(return_value=conn),
         ) as mock_connect:
             ok = await convenience._check_owner_query(
@@ -63,7 +63,7 @@ class TestCheckOwnerQuery:
         explicitly so we can log the actionable hint and avoid the 60s
         default that motivated this whole probe."""
         with patch(
-            "pgbelt.cmd.convenience.asyncpg.connect",
+            "pgbelt.cmd.convenience.connect",
             new=AsyncMock(side_effect=TimeoutError()),
         ):
             ok = await convenience._check_owner_query(
@@ -81,7 +81,7 @@ class TestCheckOwnerQuery:
         modes (vs the silent timeout path); make sure it's also caught
         rather than bubbling up."""
         with patch(
-            "pgbelt.cmd.convenience.asyncpg.connect",
+            "pgbelt.cmd.convenience.connect",
             new=AsyncMock(
                 side_effect=asyncpg.exceptions.InvalidPasswordError(
                     "password authentication failed for user 'owner'"
@@ -105,7 +105,7 @@ class TestCheckOwnerQuery:
         conn = AsyncMock()
         conn.fetchval.side_effect = RuntimeError("server closed the connection")
         with patch(
-            "pgbelt.cmd.convenience.asyncpg.connect",
+            "pgbelt.cmd.convenience.connect",
             new=AsyncMock(return_value=conn),
         ):
             ok = await convenience._check_owner_query(
@@ -124,7 +124,7 @@ class TestCheckOwnerQuery:
         conn.fetchval.return_value = 1
         conn.close.side_effect = RuntimeError("close timed out")
         with patch(
-            "pgbelt.cmd.convenience.asyncpg.connect",
+            "pgbelt.cmd.convenience.connect",
             new=AsyncMock(return_value=conn),
         ):
             ok = await convenience._check_owner_query(

@@ -1,7 +1,7 @@
 import re
 from collections.abc import Awaitable
 
-from asyncpg import create_pool
+from pgbelt.util.pool import create_pool
 from pgbelt.cmd.helpers import run_with_configs
 from pgbelt.config.models import DbupgradeConfig
 from pgbelt.util import get_logger
@@ -85,7 +85,7 @@ def _filter_roles(
     ]
 
 
-@run_with_configs(skip_dst=True)
+@run_with_configs(skip_dst=True, expand_schemas=False)
 async def revoke_logins(
     config_future: Awaitable[DbupgradeConfig],
     exclude_users: list[str] = Option(
@@ -132,7 +132,7 @@ async def revoke_logins(
             logger.info("No roles to revoke.")
 
 
-@run_with_configs(skip_dst=True)
+@run_with_configs(skip_dst=True, expand_schemas=False)
 async def restore_logins(
     config_future: Awaitable[DbupgradeConfig],
     exclude_users: list[str] = Option(
