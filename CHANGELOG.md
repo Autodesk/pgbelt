@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.0](https://github.com/Autodesk/pgbelt/compare/v1.1.0...v1.2.0) (2026-12-02)
+
+
+### Features
+
+* name every connection pgbelt opens application_name pgbelt ([#1009](https://github.com/Autodesk/pgbelt/issues/1009)) ([475adc4](https://github.com/Autodesk/pgbelt/commit/475adc4fb90dfdd4205796f06b010a4ca3609c92))
+
 ## [1.1.0](https://github.com/Autodesk/pgbelt/compare/v1.0.0...v1.1.0) (2026-12-02)
 
 
