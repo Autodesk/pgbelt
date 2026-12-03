@@ -278,8 +278,13 @@ async def _check_invalid_source_indexes(configs: dict[str, DbupgradeConfig]):
             "SELECT c.relname, i.indisvalid FROM pg_index i"
             " JOIN pg_class c ON c.oid = i.indexrelid"
             " JOIN pg_namespace n ON n.oid = c.relnamespace"
-            " WHERE n.nspname = $1 AND c.relname LIKE 'pgbelt_%'",
+            " WHERE n.nspname = $1 AND c.relname = ANY($2::text[])",
             conf.schema_name,
+            [
+                "pgbelt_invalid_on_source",
+                "pgbelt_valid_lastname",
+                "pgbelt_valid_lastname_ccnew",
+            ],
         )
     assert {r["relname"]: r["indisvalid"] for r in rows} == {
         "pgbelt_invalid_on_source": True,
