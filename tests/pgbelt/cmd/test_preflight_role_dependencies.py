@@ -48,3 +48,54 @@ class TestPglogicalRoleLines:
             side = {"pglogical_role": "pgbelt", "pglogical_role_status": status}
             assert _pglogical_role_lines(side) == ""
             assert _pglogical_role_ok(side) is True
+
+
+class TestPrecheckJsonRoleStatus:
+    """The precheck JSON keeps the pglogical role's status (STOPS-8376)."""
+
+    @staticmethod
+    def _side(**extra):
+        return {
+            "db": "d",
+            "server_version": "14.22",
+            "max_replication_slots": "10",
+            "max_worker_processes": "10",
+            "max_wal_senders": "10",
+            "shared_preload_libraries": ["pglogical", "pg_stat_statements"],
+            "rds.logical_replication": "on",
+            "schema": "public",
+            "users": {},
+            "tables": [],
+            "sequences": [],
+            "extensions": [],
+            "pglogical_role": "pgbelt",
+            **extra,
+        }
+
+    def _json(self, status):
+        import json
+
+        from pgbelt.cmd.helpers import _build_json_output
+
+        side = self._side(pglogical_role_status=status)
+        return json.loads(
+            _build_json_output(
+                command_name="precheck",
+                dc="dc",
+                db="d",
+                results=[{"src": side, "dst": self._side()}],
+                success=True,
+                duration_ms=1,
+            )
+        )
+
+    def test_foreign_role_fails_pglogical_role_ok(self):
+        out = self._json("foreign")
+        assert out["src"]["pglogical_role_status"] == "foreign"
+        assert out["src"]["pglogical_role_ok"] is False
+
+    def test_each_status_is_kept(self):
+        for status in ("absent", "pgbelt", "legacy"):
+            out = self._json(status)
+            assert out["src"]["pglogical_role_status"] == status
+            assert out["src"]["pglogical_role_ok"] is True
