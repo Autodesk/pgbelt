@@ -790,12 +790,25 @@ async def dump_source_schema(config: DbupgradeConfig, logger: Logger) -> None:
 _PSQL_ERROR = re.compile(r"^psql:[^:]*:(\d+): ERROR:\s+(.*)$")
 
 
-def _schema_load_errors(stderr: str) -> list[dict]:
+# Expected on every load, so not reported:
+# - the dump's preamble SETs a parameter an older target doesn't have, when
+#   pg_dump is newer than the target (transaction_timeout from pg_dump 17);
+# - the dump creates the schema, which the target already has.
+_UNRECOGNIZED_PARAMETER = re.compile(r'^unrecognized configuration parameter "[^"]+"$')
+
+
+def _expected_load_error(error: str, schema: str) -> bool:
+    return bool(_UNRECOGNIZED_PARAMETER.match(error)) or error in (
+        f'schema "{schema}" already exists',
+    )
+
+
+def _schema_load_errors(stderr: str, schema: str) -> list[dict]:
     """The statements psql reported as failed while running a schema file."""
     errors = []
     for line in stderr.splitlines():
         m = _PSQL_ERROR.match(line)
-        if m:
+        if m and not _expected_load_error(m.group(2).strip(), schema):
             errors.append({"line": int(m.group(1)), "error": m.group(2).strip()})
     return errors
 
@@ -831,7 +844,7 @@ async def apply_target_schema(config: DbupgradeConfig, logger: Logger) -> list[d
             f"Couldn't load the schema, psql exited with {p.returncode}.\n"
             f"  out: {out.decode('utf-8')}\n  err: {err.decode('utf-8')}"
         )
-    errors = _schema_load_errors(err.decode("utf-8"))
+    errors = _schema_load_errors(err.decode("utf-8"), config.schema_name)
     for e in errors:
         logger.warning(f"Schema load error at line {e['line']}: {e['error']}")
     if errors:

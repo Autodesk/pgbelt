@@ -21,15 +21,28 @@ def test_schema_load_errors_are_parsed_from_psql_output():
         "psql:schemas/dc/db/no_invalid_constraints_no_indexes.sql:412: ERROR:  "
         'relation "public.t" already exists\n'
     )
-    assert _schema_load_errors(stderr) == [
+    assert _schema_load_errors(stderr, "public") == [
         {"line": 258, "error": 'syntax error at or near "json"'},
         {"line": 412, "error": 'relation "public.t" already exists'},
     ]
 
 
 def test_no_errors():
-    assert _schema_load_errors("") == []
-    assert _schema_load_errors("SET\nCREATE TABLE\n") == []
+    assert _schema_load_errors("", "public") == []
+    assert _schema_load_errors("SET\nCREATE TABLE\n", "public") == []
+
+
+def test_expected_errors_are_left_out():
+    stderr = (
+        "psql:f.sql:5: ERROR:  unrecognized configuration parameter "
+        '"transaction_timeout"\n'
+        'psql:f.sql:13: ERROR:  schema "non_public_schema" already exists\n'
+        'psql:f.sql:14: ERROR:  schema "other" already exists\n'
+    )
+    # Only the dump's own schema is expected to exist already.
+    assert _schema_load_errors(stderr, "non_public_schema") == [
+        {"line": 14, "error": 'schema "other" already exists'}
+    ]
 
 
 def test_compare_object_counts():
