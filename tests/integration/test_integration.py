@@ -299,6 +299,15 @@ async def _check_invalid_source_indexes(configs: dict[str, DbupgradeConfig]):
     assert indexes_file.count(pgbelt.util.dump.INVALID_ON_SOURCE) == 1
     assert "pgbelt_valid_lastname_ccnew" not in indexes_file
 
+    # Drop the test's indexes, so later steps compare the usual schema.
+    s = f'"{conf.schema_name}"'
+    for uri in (conf.src.root_uri, conf.dst.root_uri):
+        async with pgbelt_create_pool(uri, min_size=1) as pool:
+            await pool.execute(
+                f"DROP INDEX IF EXISTS {s}.pgbelt_invalid_on_source,"
+                f" {s}.pgbelt_valid_lastname, {s}.pgbelt_valid_lastname_ccnew;"
+            )
+
 
 async def _test_setup(configs: dict[str, DbupgradeConfig]):
     # Run Setup on the dc of the first config to run against all DBs in that dc
