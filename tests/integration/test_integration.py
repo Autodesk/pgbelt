@@ -245,6 +245,70 @@ async def _test_invalid_indexes(configs: dict[str, DbupgradeConfig]):
     assert found[0]["definition"].startswith("CREATE UNIQUE INDEX pgbelt_invalid_idx")
 
 
+async def _add_invalid_source_indexes(configs: dict[str, DbupgradeConfig]):
+    """
+    STOPS-8389: before Setup, two indexes on the source are marked invalid,
+    one new and one with the same definition as a valid index (like the
+    _ccnew index a failed REINDEX CONCURRENTLY leaves).
+    """
+    conf = _single_schema_config(configs)
+    t = f'"{conf.schema_name}"."UsersCapital"'
+    async with pgbelt_create_pool(conf.src.root_uri, min_size=1) as pool:
+        await pool.execute(
+            f"CREATE INDEX pgbelt_invalid_on_source ON {t} (hash_firstname);"
+            f"CREATE INDEX pgbelt_valid_lastname ON {t} (hash_lastname);"
+            f"CREATE INDEX pgbelt_valid_lastname_ccnew ON {t} (hash_lastname);"
+            "UPDATE pg_index SET indisvalid = false WHERE indexrelid IN ("
+            f"'\"{conf.schema_name}\".pgbelt_invalid_on_source'::regclass,"
+            f"'\"{conf.schema_name}\".pgbelt_valid_lastname_ccnew'::regclass);"
+        )
+
+
+async def _check_invalid_source_indexes(configs: dict[str, DbupgradeConfig]):
+    """STOPS-8389: CreateIndexes built the invalid index, valid, and skipped the duplicate."""
+    conf = _single_schema_config(configs)
+    async with pgbelt_create_pool(conf.dst.root_uri, min_size=1) as pool:
+        rows = await pool.fetch(
+            "SELECT c.relname, i.indisvalid FROM pg_index i"
+            " JOIN pg_class c ON c.oid = i.indexrelid"
+            " JOIN pg_namespace n ON n.oid = c.relnamespace"
+            " WHERE n.nspname = $1 AND c.relname = ANY($2::text[])",
+            conf.schema_name,
+            [
+                "pgbelt_invalid_on_source",
+                "pgbelt_valid_lastname",
+                "pgbelt_valid_lastname_ccnew",
+            ],
+        )
+    assert {r["relname"]: r["indisvalid"] for r in rows} == {
+        "pgbelt_invalid_on_source": True,
+        "pgbelt_valid_lastname": True,
+    }, rows
+    with open(
+        pgbelt.util.dump.schema_file(
+            conf.schema_dump_key, conf.dc, pgbelt.util.dump.ONLY_INDEXES
+        )
+    ) as f:
+        indexes_file = f.read()
+    assert indexes_file.count(pgbelt.util.dump.INVALID_ON_SOURCE) == 1
+    assert "pgbelt_valid_lastname_ccnew" not in indexes_file
+
+
+async def _drop_invalid_source_index_test(configs: dict[str, DbupgradeConfig]):
+    """
+    Drop the STOPS-8389 test's indexes, so the schemas compare as usual. sync
+    builds indexes again, so this runs after it.
+    """
+    conf = _single_schema_config(configs)
+    s = f'"{conf.schema_name}"'
+    for uri in (conf.src.root_uri, conf.dst.root_uri):
+        async with pgbelt_create_pool(uri, min_size=1) as pool:
+            await pool.execute(
+                f"DROP INDEX IF EXISTS {s}.pgbelt_invalid_on_source,"
+                f" {s}.pgbelt_valid_lastname, {s}.pgbelt_valid_lastname_ccnew;"
+            )
+
+
 async def _test_setup(configs: dict[str, DbupgradeConfig]):
     # Run Setup on the dc of the first config to run against all DBs in that dc
     results = await pgbelt.cmd.setup.setup(
@@ -491,6 +555,11 @@ async def _test_diff_schemas_full(configs: dict[str, DbupgradeConfig]):
         assert r["counts_match"] is True, r
         assert "indexes" in r["object_counts"], r
     assert payload["success"], payload
+    # STOPS-8389: the index that's invalid on the source is expected on the
+    # destination, and its valid duplicate's _ccnew copy isn't.
+    conf = _single_schema_config(configs)
+    invalid = [r["invalid_on_source"] for r in compared if r["db"] == conf.db]
+    assert invalid == [[f"{conf.schema_name}.pgbelt_invalid_on_source"]], compared
 
 
 async def _test_setup_back_replication(configs: dict[str, DbupgradeConfig]):
@@ -1099,18 +1168,22 @@ async def _test_main_workflow(configs: dict[str, DbupgradeConfig]):
     await _test_invalid_indexes(configs)
     await _test_keyword_argument_names(configs)
     await _test_schema_load_errors_are_reported(configs)
+    await _add_invalid_source_indexes(configs)
     await _test_setup(configs)
     await _test_diff_schemas_after_setup(configs)
     await _test_rerender_definitions(configs)
     await _test_multi_schema_rerun_and_reset(configs)
     await _test_setup_back_replication(configs)
     await _test_create_indexes(configs)
+    await _check_invalid_source_indexes(configs)
     await _test_analyze(configs)
     await _test_revoke_logins(configs)
     await _test_teardown_forward_replication(configs)
     await _test_sync(configs)
     await _test_diff_sequences(configs)
     await _test_diff_schemas_full(configs)
+
+    await _drop_invalid_source_index_test(configs)
 
     # Check if the data is the same before testing teardown
     await _ensure_same_data(configs)

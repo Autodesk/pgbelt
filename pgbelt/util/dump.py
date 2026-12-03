@@ -6,6 +6,7 @@ from os.path import join
 from pgbelt.config.models import DbupgradeConfig
 from pgbelt.util.asyncfuncs import makedirs
 from pgbelt.util.postgres import get_table_columns
+from pgbelt.util.postgres import invalid_indexes
 from pgbelt.util.postgres import quote_ident
 from pgbelt.util.postgres import table_empty
 from re import finditer, IGNORECASE, MULTILINE, search, sub as re_sub
@@ -677,6 +678,21 @@ async def validate_schema_dump(
         _object_counts(config.src.root_uri, config.schema_name, full),
         _object_counts(config.dst.root_uri, config.schema_name, full),
     )
+    # STOPS-8389: pg_dump leaves the source's invalid indexes out, and
+    # CreateIndexes builds them on the destination unless they duplicate a
+    # valid one. Expect exactly that.
+    invalid_on_source: list[str] = []
+    if full:
+        to_build, duplicates = await _classify_invalid_indexes(config)
+        invalid_on_source = [i["index"] for i in to_build]
+        dst_filtered = _without_indexes(dst_filtered, [i["name"] for i in to_build])
+        if "indexes" in src_counts:
+            src_counts["indexes"] -= len(duplicates)
+        if invalid_on_source:
+            logger.info(
+                "Schema diff: leaving out indexes that are invalid on the source "
+                f"and built on the destination: {', '.join(invalid_on_source)}."
+            )
     object_counts, counts_match = _compare_object_counts(src_counts, dst_counts)
     for kind, c in object_counts.items():
         if c["src"] != c["dst"]:
@@ -700,7 +716,11 @@ async def validate_schema_dump(
         else:
             dst_filtered = _normalize_schema_dump(dst_filtered)
 
-    counts = {"object_counts": object_counts, "counts_match": counts_match}
+    counts = {
+        "object_counts": object_counts,
+        "counts_match": counts_match,
+        **({"invalid_on_source": invalid_on_source} if invalid_on_source else {}),
+    }
     if src_filtered == dst_filtered and counts_match:
         logger.info("Schema diff passed: source and destination match.")
         return {"db": config.db, "result": "match", **counts}
@@ -719,6 +739,79 @@ async def validate_schema_dump(
         f"Schema diff FAILED: source and destination schemas differ.\n{diff}"
     )
     return {"db": config.db, "result": "mismatch", "diff": diff or None, **counts}
+
+
+# Marks a statement in the indexes file that builds an index the source has
+# as invalid (STOPS-8389).
+INVALID_ON_SOURCE = "-- pgbelt: invalid on the source"
+
+# Same index definition, ignoring the index's name.
+_DUPLICATE_INDEX_QUERY = """
+SELECT ic.relname AS name
+FROM pg_index i
+JOIN pg_class ic ON ic.oid = i.indexrelid
+WHERE i.indrelid = $1::regclass AND i.indisvalid
+  AND regexp_replace(pg_get_indexdef(i.indexrelid), '^.*? ON ', '') = $2
+LIMIT 1;
+"""
+
+
+async def _classify_invalid_indexes(
+    config: DbupgradeConfig,
+) -> tuple[list[dict], list[dict]]:
+    """
+    The source's invalid indexes, split into the ones CreateIndexes builds on
+    the destination and the ones it skips. An invalid index with the same
+    definition as a valid one on its table, like the _ccnew index a failed
+    REINDEX CONCURRENTLY leaves, is skipped: the destination gets the valid
+    one. Each skipped index has ``duplicate_of``.
+    """
+    to_build, duplicates = [], []
+    async with create_pool(config.src.root_uri, min_size=1) as pool:
+        for i in await invalid_indexes(pool, config.schema_name):
+            duplicate_of = await pool.fetchval(
+                _DUPLICATE_INDEX_QUERY,
+                i["table"],
+                i["definition"].split(" ON ", 1)[1],
+            )
+            if duplicate_of:
+                duplicates.append({**i, "duplicate_of": duplicate_of})
+            else:
+                to_build.append(i)
+    return to_build, duplicates
+
+
+async def _invalid_index_statements(config: DbupgradeConfig, logger: Logger) -> list[str]:
+    """
+    CREATE INDEX statements for the source's invalid indexes, which pg_dump
+    leaves out, so CreateIndexes builds them on the destination too
+    (STOPS-8389). See _classify_invalid_indexes.
+    """
+    to_build, duplicates = await _classify_invalid_indexes(config)
+    for i in duplicates:
+        logger.warning(
+            f"Index {i['index']} is invalid on the source and duplicates "
+            f"{i['duplicate_of']}; skipping it."
+        )
+    for i in to_build:
+        logger.warning(
+            f"Index {i['index']} is invalid on the source, so pg_dump left it "
+            "out; CreateIndexes will build it on the destination."
+        )
+    return [f"{INVALID_ON_SOURCE}\n{i['definition']};\n" for i in to_build]
+
+
+def _without_indexes(dump: str, names: list[str]) -> str:
+    """The dump without the CREATE INDEX statements of these indexes."""
+    if not names:
+        return dump
+    pattern = re.compile(
+        r"^CREATE (?:UNIQUE )?INDEX (?:%s) ON .*;\n?"
+        # pg_dump quotes a name only when it has to.
+        % "|".join(re.escape(form) for n in names for form in (n, quote_ident(n))),
+        MULTILINE,
+    )
+    return pattern.sub("", dump)
 
 
 async def dump_source_schema(config: DbupgradeConfig, logger: Logger) -> None:
@@ -779,6 +872,8 @@ async def dump_source_schema(config: DbupgradeConfig, logger: Logger) -> None:
             is_index = "CREATE" in command and "INDEX" in command
             if is_index and i not in fk_required_indexes:
                 await out.write(command)
+        for statement in await _invalid_index_statements(config, logger):
+            await out.write(statement)
 
     async with aopen(
         schema_file(config.schema_dump_key, config.dc, NO_INVALID_NO_INDEX), "w"
@@ -1149,6 +1244,12 @@ async def create_target_indexes_with_details(
         if concurrently:
             c = _inject_concurrently(c)
 
+        # STOPS-8389: reported, so the caller can show it.
+        invalid_on_source = INVALID_ON_SOURCE in c
+        marker = {"invalid_on_source": True} if invalid_on_source else {}
+        if invalid_on_source:
+            logger.warning(f"Index {index} is invalid on the source; building it.")
+
         host_dsn = config.dst.owner_dsn + " options='-c statement_timeout=0'"
         command = ["psql", host_dsn, "-c", f"{c};"]
         logger.info(f"Creating index {index} on the target...")
@@ -1163,6 +1264,7 @@ async def create_target_indexes_with_details(
                     "name": index,
                     "status": "created",
                     "duration_ms": int((time.monotonic() - t0) * 1000),
+                    **marker,
                 }
             )
         except Exception as e:
@@ -1174,6 +1276,7 @@ async def create_target_indexes_with_details(
                         "name": index,
                         "status": "skipped_exists",
                         "duration_ms": elapsed,
+                        **marker,
                     }
                 )
             else:
@@ -1183,6 +1286,7 @@ async def create_target_indexes_with_details(
                         "status": "failed",
                         "duration_ms": elapsed,
                         "error": str(e),
+                        **marker,
                     }
                 )
                 raise
