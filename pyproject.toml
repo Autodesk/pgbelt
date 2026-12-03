@@ -22,7 +22,7 @@ black = "~26.10.1"
 pre-commit = "~4.7.0"
 flake8 = "^7.5.0"
 pytest-cov = "~7.1.0"
-pytest = "^9.0.3"
+pytest = "^9.2.0"
 coverage = {extras = ["toml"], version = "^7.16"}
 safety = "^3.8.1"
 mypy = "^2.4"
