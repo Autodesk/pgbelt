@@ -1,4 +1,5 @@
 import asyncio
+import re
 import shlex
 from logging import Logger
 from os.path import join
@@ -548,6 +549,29 @@ async def _dump_and_filter_schema(
     return out.decode("utf-8")
 
 
+# PostgreSQL 18 stores NOT NULL as a named constraint, and pg_dump prints
+# "CONSTRAINT <name> NOT NULL" for a PG18+ server whenever the name isn't the
+# default one, for example a name cut at the 63-character limit. Before 18 a
+# column's NOT NULL has no name, so its dump always says plain "NOT NULL".
+# When exactly one side is PG18+, that side's names are dropped before
+# comparing. When both are, names are compared as they are. CHECK constraints
+# don't match: CHECK sits between the name and any NOT NULL inside them.
+PG18_VERSION_NUM = 180000
+_NAMED_NOT_NULL = re.compile(
+    r'CONSTRAINT (?:"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*) NOT NULL\b'
+)
+
+
+def _normalize_schema_dump(dump: str) -> str:
+    """Drop the names of NOT NULL constraints from a PG18+ schema dump."""
+    return _NAMED_NOT_NULL.sub("NOT NULL", dump)
+
+
+async def _server_version_num(uri: str) -> int:
+    async with create_pool(uri, min_size=1, max_size=1) as pool:
+        return int(await pool.fetchval("SHOW server_version_num;"))
+
+
 async def validate_schema_dump(
     config: DbupgradeConfig, logger: Logger, full: bool = False
 ) -> dict:
@@ -563,10 +587,18 @@ async def validate_schema_dump(
         logger.info("Skipping schema diff: table list configured (subset migration).")
         return {"db": config.db, "result": "skipped"}
 
-    src_filtered, dst_filtered = await asyncio.gather(
+    src_filtered, dst_filtered, src_version, dst_version = await asyncio.gather(
         _dump_and_filter_schema(config.src.root_dsn, config.schema_name, logger, full),
         _dump_and_filter_schema(config.dst.root_dsn, config.schema_name, logger, full),
+        _server_version_num(config.src.root_uri),
+        _server_version_num(config.dst.root_uri),
     )
+    # Only a PG18+ dump names NOT NULL constraints, see _NAMED_NOT_NULL.
+    if (src_version >= PG18_VERSION_NUM) != (dst_version >= PG18_VERSION_NUM):
+        if src_version >= PG18_VERSION_NUM:
+            src_filtered = _normalize_schema_dump(src_filtered)
+        else:
+            dst_filtered = _normalize_schema_dump(dst_filtered)
 
     if src_filtered == dst_filtered:
         logger.info("Schema diff passed: source and destination match.")
