@@ -1,6 +1,7 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from logging import Logger
+from typing import Literal
 
 from asyncpg import Pool
 from asyncpg.exceptions import DuplicateObjectError
@@ -16,6 +17,53 @@ from asyncpg.exceptions import UniqueViolationError
 # Key for the advisory lock that serializes changes to the objects every pgbelt
 # migration in a database shares: the pglogical role, extension and node.
 SHARED_OBJECTS_LOCK_KEY = 7_406_171_123
+
+
+# Comment Setup puts on the pglogical role it creates, so pgbelt can tell its
+# own role from another role that only has the same name.
+PGBELT_ROLE_COMMENT = "pglogical role created by pgbelt"
+# Before pgbelt marked its role, it always named it pglogical. Legacy support:
+# a role with that name and no marker is treated as pgbelt's, as it always
+# was, so migrations set up by an older pgbelt version keep working.
+LEGACY_PGLOGICAL_ROLE = "pglogical"
+
+# absent: no role with that name. pgbelt: created by pgbelt (marked).
+# legacy: unmarked, named pglogical. foreign: unmarked, any other name, so
+# someone else's role, which pgbelt never uses, changes or drops.
+RoleStatus = Literal["absent", "pgbelt", "legacy", "foreign"]
+
+
+class PglogicalRoleTakenError(Exception):
+    """The configured pglogical role exists and pgbelt didn't create it."""
+
+
+def quote_role(role: str) -> str:
+    """Quote a role name for use as an identifier in SQL."""
+    return '"' + role.replace('"', '""') + '"'
+
+
+async def pglogical_role_status(pool: Pool, role: str) -> RoleStatus:
+    """Whether pgbelt's pglogical role (``role``) exists and who created it."""
+    row = await pool.fetchrow(
+        "SELECT shobj_description(oid, 'pg_authid') AS comment "
+        "FROM pg_roles WHERE rolname = $1;",
+        role,
+    )
+    if row is None:
+        return "absent"
+    if row["comment"] == PGBELT_ROLE_COMMENT:
+        return "pgbelt"
+    if role == LEGACY_PGLOGICAL_ROLE:
+        return "legacy"
+    return "foreign"
+
+
+def role_taken_message(role: str) -> str:
+    return (
+        f"Role {role} already exists and wasn't created by pgbelt, so pgbelt "
+        f"won't use, change or drop it. Set pglogical_user to a name that "
+        f"isn't taken, or drop the role {role} if nothing needs it."
+    )
 
 
 @asynccontextmanager
@@ -35,29 +83,44 @@ async def shared_objects_lock(pool: Pool) -> AsyncIterator[None]:
 
 
 async def configure_pgl(
-    pool: Pool, pgl_pw: str, logger: Logger, owner_user: str
+    pool: Pool, pgl_pw: str, logger: Logger, owner_user: str, role: str
 ) -> None:
     """
-    Set up the pglogical role, grant it superuser and replication, create
-    the extension and grant USAGE to its schema to the owner user.
+    Set up pgbelt's pglogical role (the config's pglogical_user, ``role``),
+    grant it superuser and replication, create the extension and grant USAGE
+    to its schema to the owner user.
     """
     async with shared_objects_lock(pool):
-        await _configure_pgl(pool, pgl_pw, logger, owner_user)
+        await _configure_pgl(pool, pgl_pw, logger, owner_user, role)
 
 
 async def _configure_pgl(
-    pool: Pool, pgl_pw: str, logger: Logger, owner_user: str
+    pool: Pool, pgl_pw: str, logger: Logger, owner_user: str, role: str
 ) -> None:
-    logger.info("Creating pglogical user and extension...")
-    async with pool.acquire() as conn:
-        async with conn.transaction():
-            try:
+    logger.info(f"Creating pglogical user {role} and extension...")
+    try:
+        async with pool.acquire() as conn:
+            async with conn.transaction():
                 await conn.execute(
-                    f"CREATE ROLE pglogical LOGIN ENCRYPTED PASSWORD '{pgl_pw}';"
+                    f"CREATE ROLE {quote_role(role)} LOGIN ENCRYPTED PASSWORD '{pgl_pw}';"
                 )
-                logger.debug("pglogical user created")
-            except DuplicateObjectError:
-                logger.debug("pglogical user already created")
+                await conn.execute(
+                    f"COMMENT ON ROLE {quote_role(role)} IS '{PGBELT_ROLE_COMMENT}';"
+                )
+                logger.debug(f"pglogical user {role} created")
+    except DuplicateObjectError:
+        # Check before granting anything: a role someone else created must
+        # not get pgbelt's privileges.
+        status = await pglogical_role_status(pool, role)
+        if status == "foreign":
+            raise PglogicalRoleTakenError(role_taken_message(role))
+        if status == "legacy":
+            logger.warning(
+                f"pglogical user {role} already exists without pgbelt's marker. "
+                f"Using it, as older pgbelt versions did (legacy support)."
+            )
+        else:
+            logger.debug(f"pglogical user {role} already created")
 
     # Check if the database is RDS
     async with pool.acquire() as conn:
@@ -70,13 +133,13 @@ async def _configure_pgl(
     if is_rds:
         async with pool.acquire() as conn:
             async with conn.transaction():
-                await conn.execute("GRANT rds_superuser TO pglogical;")
-                await conn.execute("GRANT rds_replication TO pglogical;")
+                await conn.execute(f"GRANT rds_superuser TO {quote_role(role)};")
+                await conn.execute(f"GRANT rds_replication TO {quote_role(role)};")
     # If this is not an RDS database, just ensure the user is a superuser
     else:
         async with pool.acquire() as conn:
             async with conn.transaction():
-                await conn.execute("ALTER USER pglogical WITH SUPERUSER;")
+                await conn.execute(f"ALTER USER {quote_role(role)} WITH SUPERUSER;")
 
     async with pool.acquire() as conn:
         async with conn.transaction():
@@ -96,28 +159,31 @@ async def _configure_pgl(
             )
 
 
-async def grant_pgl(pool: Pool, tables: list[str], schema: str, logger: Logger) -> None:
+async def grant_pgl(
+    pool: Pool, tables: list[str], schema: str, logger: Logger, role: str
+) -> None:
     """
-    Grant pglogical access to the data
+    Grant pgbelt's pglogical role (``role``) access to the data
 
     TODO: This should instead find all tables and sequences owned by the currently connected user
     and grant to each individually. Then we can call this for every known dsn and we won't miss
     any grants to pglogical because of weird ownership stuff.
     """
-    logger.info("Granting data permissions to pglogical...")
+    logger.info(f"Granting data permissions to {role}...")
     async with pool.acquire() as conn:
         async with conn.transaction():
             if tables:
                 tables_with_schema = [f'{schema}."{table}"' for table in tables]
                 await conn.execute(
-                    f"GRANT ALL ON TABLE {','.join(tables_with_schema)} TO pglogical;"
+                    f"GRANT ALL ON TABLE {','.join(tables_with_schema)} "
+                    f"TO {quote_role(role)};"
                 )
             else:
                 await conn.execute(
-                    f"GRANT ALL ON ALL TABLES IN SCHEMA {schema} TO pglogical;"
+                    f"GRANT ALL ON ALL TABLES IN SCHEMA {schema} TO {quote_role(role)};"
                 )
             await conn.execute(
-                f"GRANT ALL ON ALL SEQUENCES IN SCHEMA {schema} TO pglogical;"
+                f"GRANT ALL ON ALL SEQUENCES IN SCHEMA {schema} TO {quote_role(role)};"
             )
             logger.debug("pglogical data grants complete")
 
@@ -294,37 +360,46 @@ async def revoke_pgl(
     tables: list[str],
     schema: str,
     logger: Logger,
+    role: str,
     drop_role: bool = True,
 ) -> None:
     """
-    Revoke data access permissions from pglogical, and drop the pglogical role
-    unless drop_role is False
+    Revoke data access permissions from pgbelt's pglogical role (``role``),
+    and drop the role unless drop_role is False. Only this role is touched: a
+    role named pglogical that pgbelt didn't create is left alone.
     """
-    logger.info("Revoking data access permissions from pglogical...")
+    if await pglogical_role_status(pool, role) == "foreign":
+        logger.warning(
+            f"Not revoking from or dropping role {role}: pgbelt didn't create it."
+        )
+        return
+
+    logger.info(f"Revoking data access permissions from {role}...")
     async with pool.acquire() as conn:
         async with conn.transaction():
             try:
                 await conn.execute(
-                    f"REVOKE ALL ON ALL TABLES IN SCHEMA {schema} FROM pglogical;"
+                    f"REVOKE ALL ON ALL TABLES IN SCHEMA {schema} FROM {quote_role(role)};"
                 )
                 await conn.execute(
-                    f"REVOKE ALL ON ALL SEQUENCES IN SCHEMA {schema} FROM pglogical;"
+                    f"REVOKE ALL ON ALL SEQUENCES IN SCHEMA {schema} "
+                    f"FROM {quote_role(role)};"
                 )
                 logger.debug("Data access permissions revoked")
             except UndefinedObjectError as e:
-                if 'role "pglogical" does not exist' in str(e):
-                    logger.debug("pglogical does not exist")
+                if f'role "{role}" does not exist' in str(e):
+                    logger.debug(f"{role} does not exist")
                 else:
                     raise e
 
     if not drop_role:
         return
 
-    logger.info("Dropping pglogical role...")
+    logger.info(f"Dropping pglogical role {role}...")
     async with pool.acquire() as conn:
         async with conn.transaction():
-            await conn.execute("DROP ROLE IF EXISTS pglogical;")
-            logger.debug("Pglogical role dropped")
+            await conn.execute(f"DROP ROLE IF EXISTS {quote_role(role)};")
+            logger.debug(f"pglogical role {role} dropped")
 
 
 async def teardown_pgl(pool: Pool, logger: Logger) -> None:
@@ -339,7 +414,7 @@ async def teardown_pgl(pool: Pool, logger: Logger) -> None:
 
 
 async def cleanup_all_pglogical(
-    pool: Pool, tables: list[str], schema: str, logger: Logger
+    pool: Pool, tables: list[str], schema: str, logger: Logger, role: str
 ) -> None:
     """
     Remove all pglogical configuration from a single database, regardless of
@@ -359,11 +434,16 @@ async def cleanup_all_pglogical(
     await teardown_node(pool, "pg1", logger)
     await teardown_node(pool, "pg2", logger)
 
-    await revoke_pgl(pool, tables, schema, logger)
+    await revoke_pgl(pool, tables, schema, logger, role)
 
 
 async def cleanup_leftover_pglogical(
-    pool: Pool, node_name: str, tables: list[str], schema: str, logger: Logger
+    pool: Pool,
+    node_name: str,
+    tables: list[str],
+    schema: str,
+    logger: Logger,
+    role: str,
 ) -> None:
     """
     Cleanup for a migration that may share its database with other migrations.
@@ -375,11 +455,16 @@ async def cleanup_leftover_pglogical(
         leftover = await local_node_name(pool)
         if leftover is not None and leftover != node_name:
             logger.info(f"Found node {leftover} from a previous migration")
-            await cleanup_all_pglogical(pool, tables, schema, logger)
+            await cleanup_all_pglogical(pool, tables, schema, logger, role)
 
 
 async def teardown_shared_pglogical(
-    pool: Pool, node_name: str, tables: list[str], schema: str, logger: Logger
+    pool: Pool,
+    node_name: str,
+    tables: list[str],
+    schema: str,
+    logger: Logger,
+    role: str,
 ) -> bool:
     """
     Revoke this migration's grants, then drop the node and the pglogical role once
@@ -388,16 +473,16 @@ async def teardown_shared_pglogical(
     last one drops them. Returns True if they were dropped.
     """
     async with shared_objects_lock(pool):
-        await revoke_pgl(pool, tables, schema, logger, drop_role=False)
+        await revoke_pgl(pool, tables, schema, logger, role, drop_role=False)
         if await pgbelt_objects_remaining(pool) or await pglogical_grants_remaining(
-            pool
+            pool, role
         ):
             logger.info(
                 f"Other pgbelt migrations still use node {node_name}, keeping it"
             )
             return False
         await teardown_node(pool, node_name, logger)
-        await revoke_pgl(pool, tables, schema, logger)
+        await revoke_pgl(pool, tables, schema, logger, role)
         return True
 
 
@@ -437,14 +522,16 @@ async def pgbelt_objects_remaining(pool: Pool) -> int:
         return 0
 
 
-async def pglogical_grants_remaining(pool: Pool) -> int:
+async def pglogical_grants_remaining(pool: Pool, role: str) -> int:
     """
-    Count the tables and sequences in this database the pglogical role still has
-    privileges on, for example from other schemas still being migrated.
+    Count the tables and sequences in this database pgbelt's pglogical role
+    (``role``) still has privileges on, for example from other schemas still
+    being migrated.
     """
     return await pool.fetchval(
         """SELECT count(*) FROM pg_class c, aclexplode(c.relacl) a
-        WHERE a.grantee = (SELECT oid FROM pg_roles WHERE rolname = 'pglogical');"""
+        WHERE a.grantee = (SELECT oid FROM pg_roles WHERE rolname = $1);""",
+        role,
     )
 
 

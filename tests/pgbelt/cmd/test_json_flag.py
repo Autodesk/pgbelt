@@ -591,6 +591,45 @@ class TestBuildJsonOutputRichModels:
         pglogical = result.src.extensions[0]
         assert (pglogical.extversion, pglogical.default_version) == ("2.4.5", "2.4.8")
 
+    def test_precheck_reports_pglogical_role_dependencies(self):
+        def side(dependencies):
+            return {
+                "db": "db1",
+                "server_version": "14.22",
+                "max_replication_slots": "10",
+                "max_worker_processes": "10",
+                "max_wal_senders": "10",
+                "shared_preload_libraries": ["pglogical", "pg_stat_statements"],
+                "rds.logical_replication": "on",
+                "schema": "public",
+                "users": {},
+                "tables": [],
+                "sequences": [],
+                "extensions": [],
+                "pglogical_role_dependencies": dependencies,
+                "pglogical_role_dependencies_in_other_databases": 0,
+            }
+
+        blocker = {
+            "object": "default privileges on new sequences belonging to role "
+            "owner in schema public",
+            "deptype": "a",
+            "fix": "ALTER DEFAULT PRIVILEGES FOR ROLE owner IN SCHEMA public "
+            "REVOKE ALL ON SEQUENCES FROM pglogical;",
+        }
+        output = _build_json_output(
+            command_name="precheck",
+            dc="dc1",
+            db="db1",
+            results=[{"src": side([blocker]), "dst": side([])}],
+            success=True,
+            duration_ms=500,
+        )
+        result = PrecheckResult.model_validate_json(output)
+        assert result.src.pglogical_role_ok is False
+        assert result.dst.pglogical_role_ok is True
+        assert result.src.pglogical_role_dependencies[0].fix == blocker["fix"]
+
     def test_sync_sequences(self):
         output = _build_json_output(
             command_name="sync-sequences",

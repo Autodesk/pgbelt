@@ -5,6 +5,7 @@ from pgbelt.util.pool import create_pool
 from pgbelt.cmd.helpers import run_with_configs
 from pgbelt.config.models import DbupgradeConfig
 from pgbelt.util.logs import get_logger
+from pgbelt.util.pglogical import role_taken_message
 from pgbelt.util.postgres import analyze_table_pkeys
 from pgbelt.util.postgres import EXCLUDED_EXTENSIONS
 from pgbelt.util.postgres import precheck_info
@@ -95,6 +96,7 @@ def _summary_table(
             style("owner user ok", "yellow"),
             style("targeted schema", "yellow"),
             style("pglogical version", "yellow"),
+            style("pglogical role ok", "yellow"),
             style("extensions ok", "yellow"),
         ]
     ]
@@ -184,6 +186,10 @@ def _summary_table(
                 style(owner_ok, "green" if owner_ok else "red"),
                 style(r["schema"], "green"),
                 style(pglogical_version, pglogical_version_color),
+                style(
+                    _pglogical_role_ok(r),
+                    "green" if _pglogical_role_ok(r) else "red",
+                ),
             ]
         )
 
@@ -366,6 +372,51 @@ def _qpm_line(side: dict) -> str:
         + text
         + "\n"
     )
+
+
+def _pglogical_role_ok(side: dict) -> bool:
+    return side.get("pglogical_role_status") != "foreign" and not side.get(
+        "pglogical_role_dependencies"
+    )
+
+
+def _pglogical_role_lines(side: dict) -> str:
+    """Problems with pgbelt's pglogical role on one side.
+
+    - Foreign role: a role with the configured name exists and pgbelt didn't
+      create it, so Setup refuses to use it.
+    - Legacy role: an unmarked role named pglogical, used as older pgbelt
+      versions did. Only noted.
+    - Dependencies: Setup's cleanup and teardown revoke the role's privileges
+      on tables and sequences, then drop the role. Anything listed makes that
+      fail, so it has to be removed first.
+    """
+    role = side.get("pglogical_role") or "pglogical"
+    status = side.get("pglogical_role_status")
+    deps = side.get("pglogical_role_dependencies") or []
+    lines = []
+    if status == "foreign":
+        lines.append(style(f"\n{role_taken_message(role)}", "red"))
+    elif status == "legacy":
+        lines.append(
+            style(
+                f"\nRole {role} exists without pgbelt's marker. Setup uses it, "
+                f"as older pgbelt versions did (legacy support).",
+                "yellow",
+            )
+        )
+    if not deps:
+        return "\n".join(lines) + "\n" if lines else ""
+    lines.append(
+        style(
+            f"\npglogical role {role}: objects that would block DROP ROLE {role}",
+            "red",
+        )
+    )
+    for d in deps:
+        fix = d.get("fix")
+        lines.append(f"- {d['object']}" + (f"\n  fix: {fix}" if fix else ""))
+    return "\n".join(lines) + "\n"
 
 
 def _sequences_table(
@@ -612,6 +663,7 @@ async def _print_prechecks(results: list[dict]) -> list[list]:
         )
         + "\n"
         + _qpm_line(r["src"])
+        + _pglogical_role_lines(r["src"])
     )
 
     echo(source_display_string)
@@ -640,6 +692,7 @@ async def _print_prechecks(results: list[dict]) -> list[list]:
         + tabulate(dst_users_table, headers="firstrow")
         + "\n"
         + _qpm_line(r["dst"])
+        + _pglogical_role_lines(r["dst"])
     )
 
     echo(destination_display_string)
@@ -683,6 +736,7 @@ async def precheck(config_future: Awaitable[DbupgradeConfig]) -> dict:
             conf.sequences,
             conf.schema_name,
             src_logger,
+            conf.src.pglogical_user.name,
         )
         result["src"]["pkeys"], _, _ = await analyze_table_pkeys(
             src_owner_pool, conf.schema_name, src_logger
@@ -698,6 +752,7 @@ async def precheck(config_future: Awaitable[DbupgradeConfig]) -> dict:
             conf.sequences,
             conf.schema_name,
             dst_logger,
+            conf.dst.pglogical_user.name,
         )
         # No need to analyze pkeys for the destination database (we use this to determine replication method in only the forward case).
         result["dst"]["schema"] = conf.schema_name

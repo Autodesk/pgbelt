@@ -27,6 +27,7 @@ from pgbelt.models.preflight import ExtensionInfo
 from pgbelt.models.preflight import PrecheckResult
 from pgbelt.models.preflight import PrecheckSide
 from pgbelt.models.preflight import RelationInfo
+from pgbelt.models.preflight import RoleDependencyInfo
 from pgbelt.models.preflight import RoleInfo
 from pgbelt.models.preflight import TableReplicationInfo
 from pgbelt.models.schema import CreateIndexesResult
@@ -286,6 +287,17 @@ def _build_precheck_side(
         sequences=sequences,
         extensions=extensions,
         qpm_plan_counts=raw.get("qpm_plan_counts"),
+        pglogical_role=raw.get("pglogical_role"),
+        pglogical_role_dependencies=[
+            RoleDependencyInfo(
+                object=d["object"], deptype=d["deptype"], fix=d.get("fix")
+            )
+            for d in raw.get("pglogical_role_dependencies") or []
+        ],
+        pglogical_role_dependencies_in_other_databases=raw.get(
+            "pglogical_role_dependencies_in_other_databases"
+        )
+        or 0,
     )
 
 

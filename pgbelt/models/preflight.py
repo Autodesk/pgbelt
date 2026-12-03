@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from typing import Literal
 from typing import Optional
 
 from pydantic import BaseModel
@@ -69,6 +70,21 @@ class ExtensionInfo(BaseModel):
     in_other_side: Optional[bool] = None
 
 
+class RoleDependencyInfo(BaseModel):
+    """An object that depends on a role, from pg_shdepend.
+
+    ``object`` is pg_describe_object's description, for example "default
+    privileges on new relations belonging to role owner in schema public".
+    ``deptype`` is pg_shdepend's (``a`` for a privilege, ``o`` for ownership).
+    ``fix`` is a statement that removes the dependency, where there's a simple
+    one.
+    """
+
+    object: str
+    deptype: str
+    fix: Optional[str] = None
+
+
 class PrecheckSide(BaseModel):
     """Precheck data for one side (source or destination) of a migration pair."""
 
@@ -88,6 +104,23 @@ class PrecheckSide(BaseModel):
     # Managed plan count per status from apg_plan_mgmt.dba_plans, when Aurora
     # query plan management is installed. None otherwise.
     qpm_plan_counts: Optional[dict[str, int]] = None
+    # pgbelt's pglogical role: the config's pglogical_user. A role named
+    # pglogical that pgbelt didn't create isn't touched.
+    pglogical_role: Optional[str] = None
+    # Whether that role exists and who created it: absent, pgbelt (has the
+    # comment Setup puts on the role it creates), legacy (no comment but named
+    # pglogical, accepted as older pgbelt versions did) or foreign (no
+    # comment, any other name: someone else's role, which Setup refuses to
+    # use). None in output from older pgbelt versions.
+    pglogical_role_status: Optional[
+        Literal["absent", "pgbelt", "legacy", "foreign"]
+    ] = None
+    # Objects that depend on pgbelt's pglogical role and that its cleanup
+    # doesn't remove, so DROP ROLE would fail. See pglogical_role_ok.
+    pglogical_role_dependencies: list[RoleDependencyInfo] = []
+    # Dependencies on the pglogical role in other databases of the cluster.
+    # Only counted: they can belong to another migration.
+    pglogical_role_dependencies_in_other_databases: int = 0
 
     @computed_field
     @property
@@ -97,6 +130,23 @@ class PrecheckSide(BaseModel):
             and self.root_user.rolcreaterole
             and self.root_user.rolinherit
             and ("rds_superuser" in self.root_user.memberof or self.root_user.rolsuper)
+        )
+
+    @computed_field
+    @property
+    def pglogical_role_ok(self) -> bool:
+        """Whether pgbelt can use its pglogical role here and drop it later.
+
+        False if a role with the configured name exists that pgbelt didn't
+        create (Setup refuses to use it), or if objects depend on the role:
+        Setup's cleanup and teardown revoke the role's privileges on tables
+        and sequences, then drop the role, which fails if anything else
+        depends on it, for example default privileges granted to it with
+        ALTER DEFAULT PRIVILEGES.
+        """
+        return (
+            self.pglogical_role_status != "foreign"
+            and not self.pglogical_role_dependencies
         )
 
     @computed_field

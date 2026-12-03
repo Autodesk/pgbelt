@@ -96,11 +96,20 @@ async def setup(
         # the shared node.
         if conf.migration_id:
             await cleanup_leftover_pglogical(
-                src_root_pool, "pg1", conf.tables, conf.schema_name, src_logger
+                src_root_pool,
+                "pg1",
+                conf.tables,
+                conf.schema_name,
+                src_logger,
+                conf.src.pglogical_user.name,
             )
         else:
             await cleanup_all_pglogical(
-                src_root_pool, conf.tables, conf.schema_name, src_logger
+                src_root_pool,
+                conf.tables,
+                conf.schema_name,
+                src_logger,
+                conf.src.pglogical_user.name,
             )
 
         # Configure Source for pglogical (before we can configure the plugin)
@@ -109,8 +118,15 @@ async def setup(
             conf.src.pglogical_user.pw,
             src_logger,
             conf.src.owner_user.name,
+            conf.src.pglogical_user.name,
         )
-        await grant_pgl(src_owner_pool, conf.tables, conf.schema_name, src_logger)
+        await grant_pgl(
+            src_owner_pool,
+            conf.tables,
+            conf.schema_name,
+            src_logger,
+            conf.src.pglogical_user.name,
+        )
 
         # Load schema into destination
         schema_load_task = None
@@ -132,8 +148,15 @@ async def setup(
             conf.dst.pglogical_user.pw,
             dst_logger,
             conf.dst.owner_user.name,
+            conf.dst.pglogical_user.name,
         )
-        await grant_pgl(dst_owner_pool, conf.tables, conf.schema_name, dst_logger)
+        await grant_pgl(
+            dst_owner_pool,
+            conf.tables,
+            conf.schema_name,
+            dst_logger,
+            conf.dst.pglogical_user.name,
+        )
 
         # Also configure the node on the destination... of itself. #TODO: This is a bit weird, confirm if this is necessary.
         await configure_node(dst_root_pool, "pg2", conf.dst.pglogical_dsn, dst_logger)
