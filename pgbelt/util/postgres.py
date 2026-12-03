@@ -980,6 +980,38 @@ async def keyword_argument_names(
     return [dict(r) for r in rows]
 
 
+async def invalid_indexes(pool: Pool, schema: str) -> list[dict]:
+    """
+    Indexes in the schema that PostgreSQL marks invalid (pg_index.indisvalid
+    false), for example after a failed CREATE INDEX CONCURRENTLY or REINDEX
+    CONCURRENTLY. pg_dump leaves them out, so the destination wouldn't get
+    them (STOPS-8388). Parents of partitioned indexes are left out: they're
+    invalid until every partition has the index, and pg_dump includes them.
+    """
+    rows = await pool.fetch(
+        """
+        SELECT ic.relname AS name,
+            quote_ident(n.nspname) || '.' || quote_ident(ic.relname) AS index,
+            quote_ident(n.nspname) || '.' || quote_ident(c.relname) AS table,
+            pg_get_indexdef(i.indexrelid) AS definition
+        FROM pg_index i
+        JOIN pg_class ic ON ic.oid = i.indexrelid
+        JOIN pg_class c ON c.oid = i.indrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = $1
+          AND NOT i.indisvalid
+          AND c.relkind <> 'p'
+          AND NOT EXISTS (
+            SELECT 1 FROM pg_depend d
+            WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e'
+          )
+        ORDER BY 3, 1;
+        """,
+        schema,
+    )
+    return [dict(r) for r in rows]
+
+
 async def precheck_info(
     pool: Pool,
     root_name: str,

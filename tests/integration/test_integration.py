@@ -218,6 +218,32 @@ async def _test_keyword_argument_names(configs: dict[str, DbupgradeConfig]):
     ], found
 
 
+async def _test_invalid_indexes(configs: dict[str, DbupgradeConfig]):
+    """
+    STOPS-8388: a failed CREATE UNIQUE INDEX CONCURRENTLY leaves an invalid
+    index, which precheck finds and pg_dump leaves out.
+    """
+    conf = _single_schema_config(configs)
+    schema = conf.schema_name
+    table = f'"{schema}".pgbelt_invalid_index_test'
+    async with pgbelt_create_pool(conf.src.root_uri, min_size=1) as pool:
+        await pool.execute(f"CREATE TABLE {table} (id integer);")
+        try:
+            await pool.execute(f"INSERT INTO {table} VALUES (1), (1);")
+            try:
+                await pool.execute(
+                    f"CREATE UNIQUE INDEX CONCURRENTLY pgbelt_invalid_idx ON {table} (id);"
+                )
+            except Exception:
+                pass  # duplicate key: the index is left invalid
+            found = await pgbelt.util.postgres.invalid_indexes(pool, schema)
+        finally:
+            await pool.execute(f"DROP TABLE {table};")
+    assert [i["name"] for i in found] == ["pgbelt_invalid_idx"], found
+    assert found[0]["table"] == f"{schema}.pgbelt_invalid_index_test"
+    assert found[0]["definition"].startswith("CREATE UNIQUE INDEX pgbelt_invalid_idx")
+
+
 async def _test_setup(configs: dict[str, DbupgradeConfig]):
     # Run Setup on the dc of the first config to run against all DBs in that dc
     results = await pgbelt.cmd.setup.setup(
@@ -946,6 +972,7 @@ async def _test_main_workflow(configs: dict[str, DbupgradeConfig]):
     await _add_foreign_pglogical_role(configs)
     await _test_precheck(configs)
     await _test_precheck_extension_tables(configs)
+    await _test_invalid_indexes(configs)
     await _test_keyword_argument_names(configs)
     await _test_schema_load_errors_are_reported(configs)
     await _test_setup(configs)
