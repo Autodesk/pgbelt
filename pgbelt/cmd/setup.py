@@ -23,9 +23,10 @@ from typer import Option
 
 async def _dump_and_load_schema(
     conf: DbupgradeConfig, src_logger: Logger, dst_logger: Logger
-) -> None:
+) -> list[dict]:
+    """Dump the source schema and load it on the target; return load errors."""
     await dump_source_schema(conf, src_logger)
-    await apply_target_schema(conf, dst_logger)
+    return await apply_target_schema(conf, dst_logger)
 
 
 async def _setup_src_node(
@@ -67,7 +68,7 @@ async def _setup_src_node(
 async def setup(
     config_future: Awaitable[DbupgradeConfig],
     schema: bool = Option(True, help="Copy the schema?"),
-) -> None:
+) -> dict:
     """
     Configures pglogical to replicate all compatible tables from the source
     to the destination db. This includes copying the database schema from the
@@ -139,8 +140,9 @@ async def setup(
         src_node_task = create_task(_setup_src_node(conf, src_root_pool, src_logger))
 
         # We need to wait for the schema to exist in the target before setting up pglogical there
+        schema_load_errors = []
         if schema_load_task is not None:
-            await schema_load_task
+            schema_load_errors = await schema_load_task
 
         # Configure Destination for pglogical (before we can configure the plugin)
         await configure_pgl(
@@ -170,6 +172,11 @@ async def setup(
             dst_logger,
             conf.replication_set,
         )
+        return {
+            "db": conf.db,
+            "schema": conf.schema_name,
+            "schema_load_errors": schema_load_errors,
+        }
     finally:
         await gather(*[p.close() for p in pools])
 

@@ -8,6 +8,7 @@ from pgbelt.util.logs import get_logger
 from pgbelt.util.pglogical import role_taken_message
 from pgbelt.util.postgres import analyze_table_pkeys
 from pgbelt.util.postgres import EXCLUDED_EXTENSIONS
+from pgbelt.util.postgres import keyword_argument_names
 from pgbelt.util.postgres import precheck_info
 from tabulate import tabulate
 from typer import echo
@@ -419,6 +420,24 @@ def _pglogical_role_lines(side: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _keyword_argument_lines(side: dict) -> str:
+    """Source functions that won't load on the destination (STOPS-8386)."""
+    found = side.get("keyword_argument_names") or []
+    if not found:
+        return ""
+    lines = [
+        style(
+            "\nFunction arguments named after a keyword the destination has: "
+            "CREATE FUNCTION will fail there. Recreate each function on the "
+            'source with the argument name quoted, for example "json" json, '
+            "keeping the same body.",
+            "red",
+        )
+    ]
+    lines += [f"- {k['function']}: argument {k['argument']}" for k in found]
+    return "\n".join(lines) + "\n"
+
+
 def _sequences_table(
     sequences: list[dict], owner_name: str, schema_name: str
 ) -> list[list]:
@@ -664,6 +683,7 @@ async def _print_prechecks(results: list[dict]) -> list[list]:
         + "\n"
         + _qpm_line(r["src"])
         + _pglogical_role_lines(r["src"])
+        + _keyword_argument_lines(r["src"])
     )
 
     echo(source_display_string)
@@ -756,6 +776,12 @@ async def precheck(config_future: Awaitable[DbupgradeConfig]) -> dict:
         )
         # No need to analyze pkeys for the destination database (we use this to determine replication method in only the forward case).
         result["dst"]["schema"] = conf.schema_name
+
+        # STOPS-8386: arguments the source leaves unquoted that are keywords
+        # on the destination.
+        result["src"]["keyword_argument_names"] = await keyword_argument_names(
+            src_root_pool, dst_root_pool, conf.schema_name
+        )
 
         # The precheck view code treats "db" as the name of the database pair, not the logical dbname of the database.
         result["src"]["db"] = conf.db

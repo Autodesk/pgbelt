@@ -44,6 +44,11 @@ class DiffSchemaRow(BaseModel):
     db: str
     result: str  # "match" | "mismatch" | "skipped"
     diff: Optional[str] = None
+    # Objects per kind in the schema on each side, for example
+    # {"functions": {"src": 12, "dst": 11}} (STOPS-8386). None from older
+    # pgbelt versions.
+    object_counts: Optional[dict[str, dict[str, int]]] = None
+    counts_match: Optional[bool] = None
 
 
 class DiffSchemasResult(CommandResult):
