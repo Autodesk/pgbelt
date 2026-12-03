@@ -70,6 +70,19 @@ class ExtensionInfo(BaseModel):
     in_other_side: Optional[bool] = None
 
 
+class InvalidIndexInfo(BaseModel):
+    """An index PostgreSQL marks invalid (pg_index.indisvalid false).
+
+    ``index`` and ``table`` are qualified and quoted; ``definition`` is
+    pg_get_indexdef's (STOPS-8388).
+    """
+
+    name: str
+    index: str
+    table: str
+    definition: str
+
+
 class KeywordArgumentInfo(BaseModel):
     """A source function argument named after a keyword the target has.
 
@@ -136,6 +149,15 @@ class PrecheckSide(BaseModel):
     # destination has: CREATE FUNCTION would fail there. See
     # keyword_arguments_ok (STOPS-8386).
     keyword_argument_names: list[KeywordArgumentInfo] = []
+    # Indexes PostgreSQL marks invalid: pg_dump leaves them out. See
+    # indexes_ok (STOPS-8388).
+    invalid_indexes: list[InvalidIndexInfo] = []
+
+    @computed_field
+    @property
+    def indexes_ok(self) -> bool:
+        """Whether no index is invalid (STOPS-8388)."""
+        return not self.invalid_indexes
 
     @computed_field
     @property

@@ -24,6 +24,7 @@ from pgbelt.models.connections import ConnectionsResult
 from pgbelt.models.connections import ConnectionsRow
 from pgbelt.models.connections import ConnectionsSide
 from pgbelt.models.preflight import ExtensionInfo
+from pgbelt.models.preflight import InvalidIndexInfo
 from pgbelt.models.preflight import KeywordArgumentInfo
 from pgbelt.models.preflight import PrecheckResult
 from pgbelt.models.preflight import PrecheckSide
@@ -302,6 +303,9 @@ def _build_precheck_side(
         keyword_argument_names=[
             KeywordArgumentInfo(function=k["function"], argument=k["argument"])
             for k in raw.get("keyword_argument_names") or []
+        ],
+        invalid_indexes=[
+            InvalidIndexInfo(**i) for i in raw.get("invalid_indexes") or []
         ],
     )
 

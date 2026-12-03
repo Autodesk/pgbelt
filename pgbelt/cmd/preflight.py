@@ -8,6 +8,7 @@ from pgbelt.util.logs import get_logger
 from pgbelt.util.pglogical import role_taken_message
 from pgbelt.util.postgres import analyze_table_pkeys
 from pgbelt.util.postgres import EXCLUDED_EXTENSIONS
+from pgbelt.util.postgres import invalid_indexes
 from pgbelt.util.postgres import keyword_argument_names
 from pgbelt.util.postgres import precheck_info
 from tabulate import tabulate
@@ -438,6 +439,29 @@ def _keyword_argument_lines(side: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _invalid_index_lines(side: dict) -> str:
+    """Invalid indexes on the source (STOPS-8388)."""
+    found = side.get("invalid_indexes") or []
+    if not found:
+        return ""
+    lines = [
+        style(
+            "\nInvalid indexes: pg_dump leaves them out, so the destination won't "
+            "have them. The DBA and the team that owns the database decide, for "
+            "each one, whether to rebuild it or drop it; the migration can't "
+            "continue until each is valid or gone.",
+            "red",
+        )
+    ]
+    for i in found:
+        lines += [
+            f"- {i['index']} on {i['table']}: {i['definition']}",
+            f"  rebuild: REINDEX INDEX CONCURRENTLY {i['index']};",
+            f"  drop:    DROP INDEX CONCURRENTLY {i['index']};",
+        ]
+    return "\n".join(lines) + "\n"
+
+
 def _sequences_table(
     sequences: list[dict], owner_name: str, schema_name: str
 ) -> list[list]:
@@ -684,6 +708,7 @@ async def _print_prechecks(results: list[dict]) -> list[list]:
         + _qpm_line(r["src"])
         + _pglogical_role_lines(r["src"])
         + _keyword_argument_lines(r["src"])
+        + _invalid_index_lines(r["src"])
     )
 
     echo(source_display_string)
@@ -781,6 +806,11 @@ async def precheck(config_future: Awaitable[DbupgradeConfig]) -> dict:
         # on the destination.
         result["src"]["keyword_argument_names"] = await keyword_argument_names(
             src_root_pool, dst_root_pool, conf.schema_name
+        )
+
+        # STOPS-8388: indexes pg_dump would leave out.
+        result["src"]["invalid_indexes"] = await invalid_indexes(
+            src_root_pool, conf.schema_name
         )
 
         # The precheck view code treats "db" as the name of the database pair, not the logical dbname of the database.
