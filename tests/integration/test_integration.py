@@ -164,7 +164,8 @@ async def _test_schema_load_errors_are_reported(configs: dict[str, DbupgradeConf
         conf, get_logger(conf.db, conf.dc, "test.load_errors")
     )
     assert len(errors) == 1, errors
-    assert errors[0]["line"] == 2
+    # psql reports the line the statement ends on.
+    assert errors[0]["line"] == 3
     assert 'syntax error at or near "json"' in errors[0]["error"]
 
 

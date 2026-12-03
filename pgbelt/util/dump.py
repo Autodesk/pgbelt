@@ -785,7 +785,8 @@ async def dump_source_schema(config: DbupgradeConfig, logger: Logger) -> None:
 
 
 # psql reports a failed statement in a -f script as
-# "psql:<file>:<line>: ERROR:  <message>" on stderr, then runs on.
+# "psql:<file>:<line>: ERROR:  <message>" on stderr, then runs on. <line> is
+# the line the statement ends on.
 _PSQL_ERROR = re.compile(r"^psql:[^:]*:(\d+): ERROR:\s+(.*)$")
 
 
