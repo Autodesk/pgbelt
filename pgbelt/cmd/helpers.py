@@ -289,6 +289,7 @@ def _build_precheck_side(
         extensions=extensions,
         qpm_plan_counts=raw.get("qpm_plan_counts"),
         pglogical_role=raw.get("pglogical_role"),
+        pglogical_role_status=raw.get("pglogical_role_status"),
         pglogical_role_dependencies=[
             RoleDependencyInfo(
                 object=d["object"], deptype=d["deptype"], fix=d.get("fix")
