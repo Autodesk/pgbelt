@@ -56,7 +56,9 @@ def _config():
     )
 
 
-async def _diff(src_dump, dst_dump, src_version, dst_version, counts=None):
+async def _diff(
+    src_dump, dst_dump, src_version, dst_version, counts=None, rerender=None
+):
     versions = {"src-uri": src_version, "dst-uri": dst_version}
     dumps = {"src-dsn": src_dump, "dst-dsn": dst_dump}
     counts = counts or {"src-uri": {"tables": 1}, "dst-uri": {"tables": 1}}
@@ -69,6 +71,9 @@ async def _diff(src_dump, dst_dump, src_version, dst_version, counts=None):
     ), patch(
         "pgbelt.util.dump._object_counts",
         new=AsyncMock(side_effect=lambda uri, *a, **k: counts[uri]),
+    ), patch(
+        "pgbelt.util.dump.rerender_source_dump",
+        new=rerender or AsyncMock(side_effect=lambda s, d, schema, dump, log: dump),
     ):
         return await validate_schema_dump(_config(), logging.getLogger("t"))
 
@@ -133,3 +138,26 @@ async def test_matching_dumps_and_counts_match():
     result = await _diff(PG14, PG14, 140022, 140022)
     assert result["result"] == "match"
     assert result["counts_match"] is True
+
+
+@pytest.mark.asyncio
+async def test_the_destination_reprints_the_source_across_major_versions():
+    # STOPS-8387: a PG14 view prints differently on PG18.
+    src = "CREATE VIEW public.v AS\n SELECT t.id\n   FROM public.t;\n"
+    dst = "CREATE VIEW public.v AS\n SELECT id\n   FROM public.t;\n"
+    rerender = AsyncMock(side_effect=lambda s, d, schema, dump, log: dst)
+    result = await _diff(src, dst, 140022, 180004, rerender=rerender)
+    assert result["result"] == "match"
+    rerender.assert_awaited_once()
+    assert rerender.await_args.args[:4] == ("src-uri", "dst-uri", "public", src)
+
+
+@pytest.mark.asyncio
+async def test_the_same_version_is_reprinted_too():
+    # Loading from the dump can change a definition's text on any version.
+    src = "    CONSTRAINT c CHECK ((ANY ((ARRAY['a'::character varying])::text[])))\n"
+    dst = "    CONSTRAINT c CHECK ((ANY (ARRAY[('a'::character varying)::text])))\n"
+    rerender = AsyncMock(side_effect=lambda s, d, schema, dump, log: dst)
+    result = await _diff(src, dst, 140022, 140019, rerender=rerender)
+    assert result["result"] == "match"
+    rerender.assert_awaited_once()
