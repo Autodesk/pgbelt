@@ -1,4 +1,5 @@
 import asyncio
+import re
 import shlex
 from logging import Logger
 from os.path import join
@@ -548,6 +549,22 @@ async def _dump_and_filter_schema(
     return out.decode("utf-8")
 
 
+# PostgreSQL 18 stores NOT NULL as a named constraint, and its pg_dump prints
+# "CONSTRAINT <name> NOT NULL" whenever the name isn't the default one, for
+# example a name cut at the 63-character limit. Older versions print plain
+# "NOT NULL". A column is NOT NULL either way, so the name is dropped before
+# comparing. CHECK constraints don't match: CHECK sits between the name and
+# any NOT NULL inside them.
+_NAMED_NOT_NULL = re.compile(
+    r'CONSTRAINT (?:"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*) NOT NULL\b'
+)
+
+
+def _normalize_schema_dump(dump: str) -> str:
+    """Make dumps from different PostgreSQL versions comparable."""
+    return _NAMED_NOT_NULL.sub("NOT NULL", dump)
+
+
 async def validate_schema_dump(
     config: DbupgradeConfig, logger: Logger, full: bool = False
 ) -> dict:
@@ -563,9 +580,16 @@ async def validate_schema_dump(
         logger.info("Skipping schema diff: table list configured (subset migration).")
         return {"db": config.db, "result": "skipped"}
 
-    src_filtered, dst_filtered = await asyncio.gather(
-        _dump_and_filter_schema(config.src.root_dsn, config.schema_name, logger, full),
-        _dump_and_filter_schema(config.dst.root_dsn, config.schema_name, logger, full),
+    src_filtered, dst_filtered = (
+        _normalize_schema_dump(d)
+        for d in await asyncio.gather(
+            _dump_and_filter_schema(
+                config.src.root_dsn, config.schema_name, logger, full
+            ),
+            _dump_and_filter_schema(
+                config.dst.root_dsn, config.schema_name, logger, full
+            ),
+        )
     )
 
     if src_filtered == dst_filtered:
