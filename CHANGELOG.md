@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.4.0](https://github.com/Autodesk/pgbelt/compare/v1.3.0...v1.4.0) (2026-12-03)
+
+
+### Features
+
+* create-indexes builds indexes that are invalid on the source (STOPS-8389) ([#1023](https://github.com/Autodesk/pgbelt/issues/1023)) ([07b6c95](https://github.com/Autodesk/pgbelt/commit/07b6c95e4184e721dc4bbf098bc5022f951b5323))
+* precheck reports invalid indexes on the source (STOPS-8388) ([#1022](https://github.com/Autodesk/pgbelt/issues/1022)) ([0eba52c](https://github.com/Autodesk/pgbelt/commit/0eba52cddfc88854dfb093ffe51f05e69af31b19))
+* report schema load errors, compare object counts, flag keyword argument names (STOPS-8386) ([#1019](https://github.com/Autodesk/pgbelt/issues/1019)) ([7966107](https://github.com/Autodesk/pgbelt/commit/79661079d735bdfc346f8bf9727b4e27a6148b09))
+
+
+### Bug Fixes
+
+* diff-schemas compares definitions as the destination prints them (STOPS-8387) ([#1020](https://github.com/Autodesk/pgbelt/issues/1020)) ([cd01a0a](https://github.com/Autodesk/pgbelt/commit/cd01a0acc8d2ea6676e55a6bdfd2796aad0c1672))
+* keep pglogical_role_status in precheck --json output ([#1021](https://github.com/Autodesk/pgbelt/issues/1021)) ([487be2a](https://github.com/Autodesk/pgbelt/commit/487be2a5aa2fae67c451bec3afdb9117e3c47058))
+
 ## [1.3.0](https://github.com/Autodesk/pgbelt/compare/v1.2.0...v1.3.0) (2026-12-03)
 
 
