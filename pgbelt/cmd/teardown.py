@@ -1,6 +1,7 @@
 from asyncio import gather
 from asyncio import sleep
 from collections.abc import Awaitable
+from os import getenv
 
 from pgbelt.util.pool import create_pool
 from pgbelt.cmd.helpers import run_with_configs
@@ -13,6 +14,24 @@ from pgbelt.util.pglogical import teardown_replication_set
 from pgbelt.util.pglogical import teardown_shared_pglogical
 from pgbelt.util.pglogical import teardown_subscription
 from typer import Option
+
+# Teardown waits this long between dropping pglogical objects and the next
+# step (the node, the role, the extension). PGBELT_TEARDOWN_WAIT_SECONDS
+# overrides it: pgbelt's own integration tests set 0 to run faster
+# (STOPS-8392). Keep the default for real databases.
+DEFAULT_TEARDOWN_WAIT_SECONDS = 15.0
+
+
+def teardown_wait_seconds() -> float:
+    """The wait, from PGBELT_TEARDOWN_WAIT_SECONDS; the default if unset or invalid."""
+    raw = getenv("PGBELT_TEARDOWN_WAIT_SECONDS")
+    if raw is None:
+        return DEFAULT_TEARDOWN_WAIT_SECONDS
+    try:
+        seconds = float(raw)
+    except ValueError:
+        return DEFAULT_TEARDOWN_WAIT_SECONDS
+    return seconds if seconds >= 0 else DEFAULT_TEARDOWN_WAIT_SECONDS
 
 
 @run_with_configs(skip_dst=True)
@@ -78,7 +97,7 @@ async def teardown(
             teardown_replication_set(src_root_pool, src_logger, conf.replication_set),
             teardown_replication_set(dst_root_pool, dst_logger, conf.replication_set),
         )
-        await sleep(15)
+        await sleep(teardown_wait_seconds())
 
         src_unused, dst_unused = await gather(
             teardown_shared_pglogical(
@@ -100,7 +119,7 @@ async def teardown(
         )
 
         if full:
-            await sleep(15)
+            await sleep(teardown_wait_seconds())
 
             unused = [
                 (pool, logger)
@@ -146,7 +165,7 @@ async def cleanup_previous_config(
         )
 
         if full:
-            await sleep(15)
+            await sleep(teardown_wait_seconds())
             await teardown_pgl(src_pool, logger)
 
 
