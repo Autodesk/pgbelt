@@ -293,7 +293,13 @@ async def _check_invalid_source_indexes(configs: dict[str, DbupgradeConfig]):
     assert indexes_file.count(pgbelt.util.dump.INVALID_ON_SOURCE) == 1
     assert "pgbelt_valid_lastname_ccnew" not in indexes_file
 
-    # Drop the test's indexes, so later steps compare the usual schema.
+
+async def _drop_invalid_source_index_test(configs: dict[str, DbupgradeConfig]):
+    """
+    Drop the STOPS-8389 test's indexes, so the schemas compare as usual. sync
+    builds indexes again, so this runs after it.
+    """
+    conf = _single_schema_config(configs)
     s = f'"{conf.schema_name}"'
     for uri in (conf.src.root_uri, conf.dst.root_uri):
         async with pgbelt_create_pool(uri, min_size=1) as pool:
@@ -1171,6 +1177,8 @@ async def _test_main_workflow(configs: dict[str, DbupgradeConfig]):
     await _test_sync(configs)
     await _test_diff_sequences(configs)
     await _test_diff_schemas_full(configs)
+
+    await _drop_invalid_source_index_test(configs)
 
     # Check if the data is the same before testing teardown
     await _ensure_same_data(configs)
