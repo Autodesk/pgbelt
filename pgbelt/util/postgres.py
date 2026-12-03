@@ -480,15 +480,28 @@ async def compare_data(
 
         src_rows = await src_pool.fetch(filled_query)
 
+        # TABLESAMPLE SYSTEM picks pages at random, so a table with rows can
+        # return none, for example a source with many dead rows or a stale
+        # reltuples estimate. That isn't an empty table: take the first rows by
+        # primary key instead, and compare those.
+        if len(src_rows) == 0 and 0 < tablesample_pct < 100:
+            logger.debug(
+                f"Sample of {full_table_name} returned no rows, "
+                "comparing the first 100 rows by primary key instead."
+            )
+            src_rows = await src_pool.fetch(
+                f"SELECT * FROM {full_table_name} ORDER BY {order_by_pkeys} LIMIT 100;"
+            )
+
         # There is a chance tables are empty...
         if len(src_rows) == 0:
-            dst_rows = await dst_pool.fetch(filled_query)
-            if len(dst_rows) != 0:
+            if await dst_pool.fetchval(
+                f"SELECT EXISTS (SELECT 1 FROM {full_table_name});"
+            ):
                 raise AssertionError(
                     f"Table {full_table_name} has 0 rows in source but nonzero rows in target... Big problem. Please investigate."
                 )
-            else:
-                continue
+            continue
 
         pkey_vals_dict = {}
         # {
