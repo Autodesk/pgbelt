@@ -678,6 +678,21 @@ async def validate_schema_dump(
         _object_counts(config.src.root_uri, config.schema_name, full),
         _object_counts(config.dst.root_uri, config.schema_name, full),
     )
+    # STOPS-8389: pg_dump leaves the source's invalid indexes out, and
+    # CreateIndexes builds them on the destination unless they duplicate a
+    # valid one. Expect exactly that.
+    invalid_on_source: list[str] = []
+    if full:
+        to_build, duplicates = await _classify_invalid_indexes(config)
+        invalid_on_source = [i["index"] for i in to_build]
+        dst_filtered = _without_indexes(dst_filtered, [i["name"] for i in to_build])
+        if "indexes" in src_counts:
+            src_counts["indexes"] -= len(duplicates)
+        if invalid_on_source:
+            logger.info(
+                "Schema diff: leaving out indexes that are invalid on the source "
+                f"and built on the destination: {', '.join(invalid_on_source)}."
+            )
     object_counts, counts_match = _compare_object_counts(src_counts, dst_counts)
     for kind, c in object_counts.items():
         if c["src"] != c["dst"]:
@@ -701,7 +716,11 @@ async def validate_schema_dump(
         else:
             dst_filtered = _normalize_schema_dump(dst_filtered)
 
-    counts = {"object_counts": object_counts, "counts_match": counts_match}
+    counts = {
+        "object_counts": object_counts,
+        "counts_match": counts_match,
+        **({"invalid_on_source": invalid_on_source} if invalid_on_source else {}),
+    }
     if src_filtered == dst_filtered and counts_match:
         logger.info("Schema diff passed: source and destination match.")
         return {"db": config.db, "result": "match", **counts}
@@ -737,35 +756,62 @@ LIMIT 1;
 """
 
 
+async def _classify_invalid_indexes(
+    config: DbupgradeConfig,
+) -> tuple[list[dict], list[dict]]:
+    """
+    The source's invalid indexes, split into the ones CreateIndexes builds on
+    the destination and the ones it skips. An invalid index with the same
+    definition as a valid one on its table, like the _ccnew index a failed
+    REINDEX CONCURRENTLY leaves, is skipped: the destination gets the valid
+    one. Each skipped index has ``duplicate_of``.
+    """
+    to_build, duplicates = [], []
+    async with create_pool(config.src.root_uri, min_size=1) as pool:
+        for i in await invalid_indexes(pool, config.schema_name):
+            duplicate_of = await pool.fetchval(
+                _DUPLICATE_INDEX_QUERY,
+                i["table"],
+                i["definition"].split(" ON ", 1)[1],
+            )
+            if duplicate_of:
+                duplicates.append({**i, "duplicate_of": duplicate_of})
+            else:
+                to_build.append(i)
+    return to_build, duplicates
+
+
 async def _invalid_index_statements(config: DbupgradeConfig, logger: Logger) -> list[str]:
     """
     CREATE INDEX statements for the source's invalid indexes, which pg_dump
     leaves out, so CreateIndexes builds them on the destination too
-    (STOPS-8389). An invalid index with the same definition as a valid one on
-    its table, like the _ccnew index a failed REINDEX CONCURRENTLY leaves, is
-    skipped: the destination gets the valid one.
+    (STOPS-8389). See _classify_invalid_indexes.
     """
-    statements = []
-    async with create_pool(config.src.root_uri, min_size=1) as pool:
-        for i in await invalid_indexes(pool, config.schema_name):
-            definition = i["definition"]
-            duplicate_of = await pool.fetchval(
-                _DUPLICATE_INDEX_QUERY,
-                i["table"],
-                definition.split(" ON ", 1)[1],
-            )
-            if duplicate_of:
-                logger.warning(
-                    f"Index {i['index']} is invalid on the source and duplicates "
-                    f"{duplicate_of}; skipping it."
-                )
-                continue
-            logger.warning(
-                f"Index {i['index']} is invalid on the source, so pg_dump left it "
-                "out; CreateIndexes will build it on the destination."
-            )
-            statements.append(f"{INVALID_ON_SOURCE}\n{definition};\n")
-    return statements
+    to_build, duplicates = await _classify_invalid_indexes(config)
+    for i in duplicates:
+        logger.warning(
+            f"Index {i['index']} is invalid on the source and duplicates "
+            f"{i['duplicate_of']}; skipping it."
+        )
+    for i in to_build:
+        logger.warning(
+            f"Index {i['index']} is invalid on the source, so pg_dump left it "
+            "out; CreateIndexes will build it on the destination."
+        )
+    return [f"{INVALID_ON_SOURCE}\n{i['definition']};\n" for i in to_build]
+
+
+def _without_indexes(dump: str, names: list[str]) -> str:
+    """The dump without the CREATE INDEX statements of these indexes."""
+    if not names:
+        return dump
+    pattern = re.compile(
+        r"^CREATE (?:UNIQUE )?INDEX (?:%s) ON .*;\n?"
+        # pg_dump quotes a name only when it has to.
+        % "|".join(re.escape(form) for n in names for form in (n, quote_ident(n))),
+        MULTILINE,
+    )
+    return pattern.sub("", dump)
 
 
 async def dump_source_schema(config: DbupgradeConfig, logger: Logger) -> None:

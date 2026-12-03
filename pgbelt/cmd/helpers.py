@@ -409,6 +409,7 @@ def _build_diff_schemas_result(
             diff=r.get("diff"),
             object_counts=r.get("object_counts"),
             counts_match=r.get("counts_match"),
+            invalid_on_source=r.get("invalid_on_source") or [],
         )
         for r in results
         if isinstance(r, dict)

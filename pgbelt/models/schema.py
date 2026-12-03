@@ -52,6 +52,10 @@ class DiffSchemaRow(BaseModel):
     # pgbelt versions.
     object_counts: Optional[dict[str, dict[str, int]]] = None
     counts_match: Optional[bool] = None
+    # --full only: indexes that are invalid on the source, so pg_dump left
+    # them out there, and that CreateIndexes built on the destination. Left
+    # out of the comparison (STOPS-8389).
+    invalid_on_source: list[str] = []
 
 
 class DiffSchemasResult(CommandResult):

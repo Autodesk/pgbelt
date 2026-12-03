@@ -555,6 +555,11 @@ async def _test_diff_schemas_full(configs: dict[str, DbupgradeConfig]):
         assert r["counts_match"] is True, r
         assert "indexes" in r["object_counts"], r
     assert payload["success"], payload
+    # STOPS-8389: the index that's invalid on the source is expected on the
+    # destination, and its valid duplicate's _ccnew copy isn't.
+    conf = _single_schema_config(configs)
+    invalid = [r["invalid_on_source"] for r in compared if r["db"] == conf.db]
+    assert invalid == [[f"{conf.schema_name}.pgbelt_invalid_on_source"]], compared
 
 
 async def _test_setup_back_replication(configs: dict[str, DbupgradeConfig]):
