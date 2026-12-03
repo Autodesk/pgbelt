@@ -1,6 +1,7 @@
 """Tests for pgbelt.util.postgres.compare_data's handling of empty samples."""
 
 import logging
+import re
 from decimal import Decimal
 from unittest.mock import AsyncMock
 from unittest.mock import patch
@@ -15,9 +16,11 @@ TABLE = 'public."t"'
 class _FakePool:
     """Answers the queries compare_data runs, keyed on what they look like."""
 
-    def __init__(self, rows, sample_rows=None, reltuples=1_000_000.0):
+    def __init__(self, rows, empty_below_pct=0.0, reltuples=1_000_000.0):
         self.rows = rows  # the table's rows, ordered by primary key
-        self.sample_rows = rows if sample_rows is None else sample_rows
+        # Samples under this percentage find no rows, like TABLESAMPLE SYSTEM
+        # landing only on pages without live rows.
+        self.empty_below_pct = empty_below_pct
         self.reltuples = reltuples
         self.queries = []
 
@@ -37,7 +40,10 @@ class _FakePool:
     async def fetch(self, query, *args):
         self.queries.append(query)
         if "TABLESAMPLE" in query:
-            return self.sample_rows[:100]
+            pct = float(
+                re.search(r"TABLESAMPLE SYSTEM \(([0-9.e-]+)\)", query).group(1)
+            )
+            return [] if pct < self.empty_below_pct else self.rows[:100]
         if " IN (" in query:
             ids = {int(i) for i in query.split(" IN (")[1].split(")")[0].split(",")}
             return [r for r in self.rows if r["id"] in ids]
@@ -58,23 +64,43 @@ def one_table():
         yield
 
 
+def _sample_pcts(pool):
+    return [
+        float(re.search(r"TABLESAMPLE SYSTEM \(([0-9.e-]+)\)", q).group(1))
+        for q in pool.queries
+        if "TABLESAMPLE" in q
+    ]
+
+
 @pytest.mark.asyncio
-async def test_empty_sample_on_a_table_with_rows_compares_first_rows(one_table):
-    # The source's sample found no rows, but the table has some.
-    src = _FakePool(_rows(5), sample_rows=[])
+async def test_random_100_picks_random_rows_within_the_sample(one_table):
+    src = _FakePool(_rows(5))
     dst = _FakePool(_rows(5))
     await compare_100_random_rows(src, dst, [], "public", logging.getLogger("t"))
-    assert any(
-        q.startswith(f"SELECT * FROM {TABLE} ORDER BY") and "TABLESAMPLE" not in q
+    sampled = [q for q in src.queries if "TABLESAMPLE" in q]
+    assert len(sampled) == 1
+    assert "ORDER BY random()" in sampled[0]
+
+
+@pytest.mark.asyncio
+async def test_empty_sample_on_a_table_with_rows_samples_more(one_table):
+    # reltuples 1e6 gives a 0.01% sample. Samples under 1% find no rows.
+    src = _FakePool(_rows(5), empty_below_pct=1.0)
+    dst = _FakePool(_rows(5))
+    await compare_100_random_rows(src, dst, [], "public", logging.getLogger("t"))
+    assert _sample_pcts(src) == pytest.approx([0.01, 0.1, 1.0])
+    # Still sampled: no unsampled query on the source.
+    assert not any(
+        "ORDER BY" in q and "TABLESAMPLE" not in q and " IN (" not in q
         for q in src.queries
     )
-    # Compared by primary key on the destination.
+    # The sampled rows were compared by primary key on the destination.
     assert any(" IN (1,2,3,4,5)" in q for q in dst.queries)
 
 
 @pytest.mark.asyncio
 async def test_empty_sample_still_finds_a_real_mismatch(one_table):
-    src = _FakePool(_rows(5), sample_rows=[])
+    src = _FakePool(_rows(5), empty_below_pct=1.0)
     dst = _FakePool(_rows(4))
     with pytest.raises(AssertionError, match="does not match"):
         await compare_100_random_rows(src, dst, [], "public", logging.getLogger("t"))
@@ -85,13 +111,15 @@ async def test_empty_tables_on_both_sides_pass(one_table):
     src = _FakePool([])
     dst = _FakePool([])
     await compare_100_random_rows(src, dst, [], "public", logging.getLogger("t"))
+    # 0.01% up to 100%, then it stops.
+    assert _sample_pcts(src) == pytest.approx([0.01, 0.1, 1.0, 10.0, 100.0])
 
 
 @pytest.mark.asyncio
 async def test_empty_source_with_rows_on_the_destination_fails(one_table):
     src = _FakePool([])
     # The destination's own sample would also be empty; existence is checked.
-    dst = _FakePool(_rows(3), sample_rows=[])
+    dst = _FakePool(_rows(3), empty_below_pct=101.0)
     with pytest.raises(AssertionError, match="0 rows in source but nonzero"):
         await compare_100_random_rows(src, dst, [], "public", logging.getLogger("t"))
 
@@ -102,7 +130,7 @@ async def test_full_sample_is_not_retried(one_table):
     src = _FakePool([], reltuples=0.0)
     dst = _FakePool([])
     await compare_100_random_rows(src, dst, [], "public", logging.getLogger("t"))
-    assert not any("TABLESAMPLE" not in q and "ORDER BY" in q for q in src.queries)
+    assert _sample_pcts(src) == pytest.approx([100.0])
 
 
 @pytest.mark.asyncio

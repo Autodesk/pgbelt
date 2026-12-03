@@ -482,15 +482,20 @@ async def compare_data(
 
         # TABLESAMPLE SYSTEM picks pages at random, so a table with rows can
         # return none, for example a source with many dead rows or a stale
-        # reltuples estimate. That isn't an empty table: take the first rows by
-        # primary key instead, and compare those.
-        if len(src_rows) == 0 and 0 < tablesample_pct < 100:
+        # reltuples estimate. That isn't an empty table: sample again at 10x
+        # the percentage, up to 100%, so the rows compared are still random.
+        while len(src_rows) == 0 and 0 < tablesample_pct < 100:
+            tablesample_pct = min(100.0, tablesample_pct * 10)
             logger.debug(
                 f"Sample of {full_table_name} returned no rows, "
-                "comparing the first 100 rows by primary key instead."
+                f"sampling {tablesample_pct}% instead."
             )
             src_rows = await src_pool.fetch(
-                f"SELECT * FROM {full_table_name} ORDER BY {order_by_pkeys} LIMIT 100;"
+                query.format(
+                    table=full_table_name,
+                    order_by_pkeys=order_by_pkeys,
+                    tablesample_pct=tablesample_pct,
+                )
             )
 
         # There is a chance tables are empty...
@@ -597,15 +602,17 @@ async def compare_100_random_rows(
     3. For each row, ensure the row in the destination is identical
 
     Uses TABLESAMPLE SYSTEM with a dynamically computed percentage based on
-    the estimated row count (pg_class.reltuples), targeting at least 100 rows.
-    The result is always capped at 100 rows via LIMIT.
+    the estimated row count (pg_class.reltuples), targeting at least 100 rows,
+    so only a few pages are read. When the sample has more than 100 rows, 100
+    of them are picked at random (ORDER BY random() over the sampled rows
+    only), so a large sample doesn't favour low primary keys.
     """
     logger.info("Comparing 100 random rows...")
 
     query = """
     SELECT *
     FROM {table} TABLESAMPLE SYSTEM ({tablesample_pct})
-    ORDER BY {order_by_pkeys}
+    ORDER BY random()
     LIMIT 100;
     """
 
