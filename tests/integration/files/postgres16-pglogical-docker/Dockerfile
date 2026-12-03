@@ -1,5 +1,10 @@
 
-FROM postgres:16
+# Build pglogical in its own stage, and copy only the built files into a clean
+# postgres:16 image. The compilers and -dev packages stay out of the test
+# image, which goes from about 2.4 GB to the base's 0.7 GB, so CI loads it
+# from its cache much faster (STOPS-8392). postgres:16 already has the server
+# and libpq5, pglogical's only runtime libraries beyond libc.
+FROM postgres:16 AS build
 
 # Build pglogical from source to pin to a specific release tag.
 RUN apt-get update && apt-get install -y \
@@ -21,8 +26,11 @@ ARG PGLOGICAL_TAG=REL2_4_6
 
 RUN git clone --depth 1 --branch ${PGLOGICAL_TAG} https://github.com/2ndQuadrant/pglogical.git /tmp/pglogical \
   && make -C /tmp/pglogical PG_CONFIG=/usr/lib/postgresql/16/bin/pg_config LDFLAGS="-L/usr/lib/postgresql/16/lib" \
-  && make -C /tmp/pglogical PG_CONFIG=/usr/lib/postgresql/16/bin/pg_config LDFLAGS="-L/usr/lib/postgresql/16/lib" install \
-  && rm -rf /tmp/pglogical
+  && make -C /tmp/pglogical PG_CONFIG=/usr/lib/postgresql/16/bin/pg_config LDFLAGS="-L/usr/lib/postgresql/16/lib" DESTDIR=/out install
+
+FROM postgres:16
+
+COPY --from=build /out/ /
 
 # Configure with settings pgbelt requires (max_wal_senders, max_replication_slots, max_worker_processes, shared_preloaded_libraries)
 RUN echo "host    replication          postgres                172.18.0.0/16   trust" >> /usr/share/postgresql/16/pg_hba.conf.sample
