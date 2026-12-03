@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.3.0](https://github.com/Autodesk/pgbelt/compare/v1.2.0...v1.3.0) (2026-12-03)
+
+
+### Features
+
+* use the configured pglogical_user role and never take over a role pgbelt didn't create ([#1006](https://github.com/Autodesk/pgbelt/issues/1006)) ([0e75fca](https://github.com/Autodesk/pgbelt/commit/0e75fca31fdaae1857c85044ef56ebd23b79dddb))
+
+
+### Bug Fixes
+
+* **diff-schemas:** don't report PG18's named NOT NULL constraints against a pre-18 side ([#1017](https://github.com/Autodesk/pgbelt/issues/1017)) ([bae5821](https://github.com/Autodesk/pgbelt/commit/bae5821e90beeb99d7ed45b25b7e0d36d4cf56d9))
+* **validate-data:** keep random_100 random on empty samples, and compare row contents ([#1016](https://github.com/Autodesk/pgbelt/issues/1016)) ([b2995ae](https://github.com/Autodesk/pgbelt/commit/b2995ae4047ed3ec548059de22b7f9099c9fd9f6))
+
+
+### Documentation
+
+* update usage docs ([#1003](https://github.com/Autodesk/pgbelt/issues/1003)) ([c092f96](https://github.com/Autodesk/pgbelt/commit/c092f96726a9216866d7d6c4a119e5abca84a56e))
+
 ## [1.2.0](https://github.com/Autodesk/pgbelt/compare/v1.1.0...v1.2.0) (2026-12-02)
 
 
