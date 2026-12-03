@@ -1,6 +1,7 @@
 """Tests for pgbelt.util.postgres.compare_data's handling of empty samples."""
 
 import logging
+from decimal import Decimal
 from unittest.mock import AsyncMock
 from unittest.mock import patch
 
@@ -109,4 +110,30 @@ async def test_latest_100_unchanged_for_an_empty_source(one_table):
     src = _FakePool([])
     dst = _FakePool(_rows(2))
     with pytest.raises(AssertionError, match="0 rows in source but nonzero"):
+        await compare_latest_100_rows(src, dst, [], "public", logging.getLogger("t"))
+
+
+@pytest.mark.asyncio
+async def test_a_row_that_differs_is_reported(one_table):
+    src = _FakePool(_rows(3))
+    dst_rows = _rows(3)
+    dst_rows[1] = {"id": 2, "v": "changed"}
+    dst = _FakePool(dst_rows)
+    with pytest.raises(AssertionError, match="Row match failure"):
+        await compare_latest_100_rows(src, dst, [], "public", logging.getLogger("t"))
+
+
+@pytest.mark.asyncio
+async def test_numeric_nan_on_both_sides_matches(one_table):
+    # Decimal('NaN') != Decimal('NaN'), so NaNs are compared as None (#571).
+    src = _FakePool([{"id": 1, "n": Decimal("NaN")}])
+    dst = _FakePool([{"id": 1, "n": Decimal("NaN")}])
+    await compare_latest_100_rows(src, dst, [], "public", logging.getLogger("t"))
+
+
+@pytest.mark.asyncio
+async def test_numeric_nan_against_a_number_is_reported(one_table):
+    src = _FakePool([{"id": 1, "n": Decimal("NaN")}])
+    dst = _FakePool([{"id": 1, "n": Decimal("1.5")}])
+    with pytest.raises(AssertionError, match="Row match failure"):
         await compare_latest_100_rows(src, dst, [], "public", logging.getLogger("t"))

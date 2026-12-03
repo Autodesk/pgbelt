@@ -554,7 +554,7 @@ async def compare_data(
                         if not (isinstance(value, Decimal) and value.is_nan())
                         else None
                     )
-                    for key, value in row.items()
+                    for key, value in src_row.items()
                 }
                 dst_row_d = {
                     key: (
@@ -562,7 +562,7 @@ async def compare_data(
                         if not (isinstance(value, Decimal) and value.is_nan())
                         else None
                     )
-                    for key, value in row.items()
+                    for key, value in dst_row.items()
                 }
 
                 if src_row_d != dst_row_d:
