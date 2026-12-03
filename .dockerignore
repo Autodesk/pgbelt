@@ -1,0 +1,15 @@
+# Keep the build context to what the image needs, so unrelated local files
+# don't invalidate the source layer (STOPS-8392).
+.git
+.github
+.pi
+.venv
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.coverage
+htmlcov
+# Written by pgbelt runs (schema dumps, logs, test configs).
+/schemas
+/logs
+/configs/testdc

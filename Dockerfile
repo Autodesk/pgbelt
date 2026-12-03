@@ -17,7 +17,11 @@ RUN set -e \
 
 RUN python -m venv $VIRTUAL_ENV
 
-COPY ./ /opt/pgbelt
+# Dependencies first, so a source change reuses this layer (STOPS-8392).
 WORKDIR /opt/pgbelt
+COPY pyproject.toml poetry.lock ./
 RUN pip install --upgrade pip \
-    && poetry install
+    && poetry install --no-root
+
+COPY ./ /opt/pgbelt
+RUN poetry install --only-root
