@@ -93,6 +93,9 @@ services:
       NONPUBLIC_EXODUS_DST_IP: 10.5.0.12
       MULTISCHEMA_FULL_SRC_IP: 10.5.0.13
       MULTISCHEMA_FULL_DST_IP: 10.5.0.14
+      # Skip teardown's fixed waits: the suite passes without them, and they
+      # cost about 90s (STOPS-8392). Real databases keep the 15s default.
+      PGBELT_TEARDOWN_WAIT_SECONDS: "0"
     command: poetry run pytest -v --cov=pgbelt tests/
     depends_on:
       db-src-set-public-schema-full:
