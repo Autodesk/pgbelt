@@ -245,6 +245,56 @@ async def _test_invalid_indexes(configs: dict[str, DbupgradeConfig]):
     assert found[0]["definition"].startswith("CREATE UNIQUE INDEX pgbelt_invalid_idx")
 
 
+def _first_full_config(configs: dict[str, DbupgradeConfig]) -> DbupgradeConfig:
+    return next(
+        c for name, c in configs.items() if "exodus" not in name and not c.tables
+    )
+
+
+async def _add_invalid_source_indexes(configs: dict[str, DbupgradeConfig]):
+    """
+    STOPS-8389: before Setup, two indexes on the source are marked invalid,
+    one new and one with the same definition as a valid index (like the
+    _ccnew index a failed REINDEX CONCURRENTLY leaves).
+    """
+    conf = _first_full_config(configs)
+    t = f'"{conf.schema_name}"."UsersCapital"'
+    async with pgbelt_create_pool(conf.src.root_uri, min_size=1) as pool:
+        await pool.execute(
+            f"CREATE INDEX pgbelt_invalid_on_source ON {t} (hash_firstname);"
+            f"CREATE INDEX pgbelt_valid_lastname ON {t} (hash_lastname);"
+            f"CREATE INDEX pgbelt_valid_lastname_ccnew ON {t} (hash_lastname);"
+            "UPDATE pg_index SET indisvalid = false WHERE indexrelid IN ("
+            f"'\"{conf.schema_name}\".pgbelt_invalid_on_source'::regclass,"
+            f"'\"{conf.schema_name}\".pgbelt_valid_lastname_ccnew'::regclass);"
+        )
+
+
+async def _check_invalid_source_indexes(configs: dict[str, DbupgradeConfig]):
+    """STOPS-8389: CreateIndexes built the invalid index, valid, and skipped the duplicate."""
+    conf = _first_full_config(configs)
+    async with pgbelt_create_pool(conf.dst.root_uri, min_size=1) as pool:
+        rows = await pool.fetch(
+            "SELECT c.relname, i.indisvalid FROM pg_index i"
+            " JOIN pg_class c ON c.oid = i.indexrelid"
+            " JOIN pg_namespace n ON n.oid = c.relnamespace"
+            " WHERE n.nspname = $1 AND c.relname LIKE 'pgbelt_%'",
+            conf.schema_name,
+        )
+    assert {r["relname"]: r["indisvalid"] for r in rows} == {
+        "pgbelt_invalid_on_source": True,
+        "pgbelt_valid_lastname": True,
+    }, rows
+    with open(
+        pgbelt.util.dump.schema_file(
+            conf.schema_dump_key, conf.dc, pgbelt.util.dump.ONLY_INDEXES
+        )
+    ) as f:
+        indexes_file = f.read()
+    assert indexes_file.count(pgbelt.util.dump.INVALID_ON_SOURCE) == 1
+    assert "pgbelt_valid_lastname_ccnew" not in indexes_file
+
+
 async def _test_setup(configs: dict[str, DbupgradeConfig]):
     # Run Setup on the dc of the first config to run against all DBs in that dc
     results = await pgbelt.cmd.setup.setup(
@@ -1099,12 +1149,14 @@ async def _test_main_workflow(configs: dict[str, DbupgradeConfig]):
     await _test_invalid_indexes(configs)
     await _test_keyword_argument_names(configs)
     await _test_schema_load_errors_are_reported(configs)
+    await _add_invalid_source_indexes(configs)
     await _test_setup(configs)
     await _test_diff_schemas_after_setup(configs)
     await _test_rerender_definitions(configs)
     await _test_multi_schema_rerun_and_reset(configs)
     await _test_setup_back_replication(configs)
     await _test_create_indexes(configs)
+    await _check_invalid_source_indexes(configs)
     await _test_analyze(configs)
     await _test_revoke_logins(configs)
     await _test_teardown_forward_replication(configs)

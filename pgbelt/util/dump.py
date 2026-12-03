@@ -6,6 +6,7 @@ from os.path import join
 from pgbelt.config.models import DbupgradeConfig
 from pgbelt.util.asyncfuncs import makedirs
 from pgbelt.util.postgres import get_table_columns
+from pgbelt.util.postgres import invalid_indexes
 from pgbelt.util.postgres import quote_ident
 from pgbelt.util.postgres import table_empty
 from re import finditer, IGNORECASE, MULTILINE, search, sub as re_sub
@@ -721,6 +722,52 @@ async def validate_schema_dump(
     return {"db": config.db, "result": "mismatch", "diff": diff or None, **counts}
 
 
+# Marks a statement in the indexes file that builds an index the source has
+# as invalid (STOPS-8389).
+INVALID_ON_SOURCE = "-- pgbelt: invalid on the source"
+
+# Same index definition, ignoring the index's name.
+_DUPLICATE_INDEX_QUERY = """
+SELECT ic.relname AS name
+FROM pg_index i
+JOIN pg_class ic ON ic.oid = i.indexrelid
+WHERE i.indrelid = $1::regclass AND i.indisvalid
+  AND regexp_replace(pg_get_indexdef(i.indexrelid), '^.*? ON ', '') = $2
+LIMIT 1;
+"""
+
+
+async def _invalid_index_statements(config: DbupgradeConfig, logger: Logger) -> list[str]:
+    """
+    CREATE INDEX statements for the source's invalid indexes, which pg_dump
+    leaves out, so CreateIndexes builds them on the destination too
+    (STOPS-8389). An invalid index with the same definition as a valid one on
+    its table, like the _ccnew index a failed REINDEX CONCURRENTLY leaves, is
+    skipped: the destination gets the valid one.
+    """
+    statements = []
+    async with create_pool(config.src.root_uri, min_size=1) as pool:
+        for i in await invalid_indexes(pool, config.schema_name):
+            definition = i["definition"]
+            duplicate_of = await pool.fetchval(
+                _DUPLICATE_INDEX_QUERY,
+                i["table"],
+                definition.split(" ON ", 1)[1],
+            )
+            if duplicate_of:
+                logger.warning(
+                    f"Index {i['index']} is invalid on the source and duplicates "
+                    f"{duplicate_of}; skipping it."
+                )
+                continue
+            logger.warning(
+                f"Index {i['index']} is invalid on the source, so pg_dump left it "
+                "out; CreateIndexes will build it on the destination."
+            )
+            statements.append(f"{INVALID_ON_SOURCE}\n{definition};\n")
+    return statements
+
+
 async def dump_source_schema(config: DbupgradeConfig, logger: Logger) -> None:
     """
     Dump the schema from the source db and write a file with the complete schema,
@@ -779,6 +826,8 @@ async def dump_source_schema(config: DbupgradeConfig, logger: Logger) -> None:
             is_index = "CREATE" in command and "INDEX" in command
             if is_index and i not in fk_required_indexes:
                 await out.write(command)
+        for statement in await _invalid_index_statements(config, logger):
+            await out.write(statement)
 
     async with aopen(
         schema_file(config.schema_dump_key, config.dc, NO_INVALID_NO_INDEX), "w"
@@ -1149,6 +1198,12 @@ async def create_target_indexes_with_details(
         if concurrently:
             c = _inject_concurrently(c)
 
+        # STOPS-8389: reported, so the caller can show it.
+        invalid_on_source = INVALID_ON_SOURCE in c
+        marker = {"invalid_on_source": True} if invalid_on_source else {}
+        if invalid_on_source:
+            logger.warning(f"Index {index} is invalid on the source; building it.")
+
         host_dsn = config.dst.owner_dsn + " options='-c statement_timeout=0'"
         command = ["psql", host_dsn, "-c", f"{c};"]
         logger.info(f"Creating index {index} on the target...")
@@ -1163,6 +1218,7 @@ async def create_target_indexes_with_details(
                     "name": index,
                     "status": "created",
                     "duration_ms": int((time.monotonic() - t0) * 1000),
+                    **marker,
                 }
             )
         except Exception as e:
@@ -1174,6 +1230,7 @@ async def create_target_indexes_with_details(
                         "name": index,
                         "status": "skipped_exists",
                         "duration_ms": elapsed,
+                        **marker,
                     }
                 )
             else:
@@ -1183,6 +1240,7 @@ async def create_target_indexes_with_details(
                         "status": "failed",
                         "duration_ms": elapsed,
                         "error": str(e),
+                        **marker,
                     }
                 )
                 raise

@@ -15,6 +15,9 @@ class IndexDetail(BaseModel):
     status: str  # "created" | "skipped_exists" | "failed"
     duration_ms: Optional[int] = None
     error: Optional[str] = None
+    # The index is invalid on the source, so pg_dump left it out and pgbelt
+    # added it (STOPS-8389).
+    invalid_on_source: bool = False
 
 
 class CreateIndexesResult(CommandResult):
