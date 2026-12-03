@@ -480,15 +480,33 @@ async def compare_data(
 
         src_rows = await src_pool.fetch(filled_query)
 
+        # TABLESAMPLE SYSTEM picks pages at random, so a table with rows can
+        # return none, for example a source with many dead rows or a stale
+        # reltuples estimate. That isn't an empty table: sample again at 10x
+        # the percentage, up to 100%, so the rows compared are still random.
+        while len(src_rows) == 0 and 0 < tablesample_pct < 100:
+            tablesample_pct = min(100.0, tablesample_pct * 10)
+            logger.debug(
+                f"Sample of {full_table_name} returned no rows, "
+                f"sampling {tablesample_pct}% instead."
+            )
+            src_rows = await src_pool.fetch(
+                query.format(
+                    table=full_table_name,
+                    order_by_pkeys=order_by_pkeys,
+                    tablesample_pct=tablesample_pct,
+                )
+            )
+
         # There is a chance tables are empty...
         if len(src_rows) == 0:
-            dst_rows = await dst_pool.fetch(filled_query)
-            if len(dst_rows) != 0:
+            if await dst_pool.fetchval(
+                f"SELECT EXISTS (SELECT 1 FROM {full_table_name});"
+            ):
                 raise AssertionError(
                     f"Table {full_table_name} has 0 rows in source but nonzero rows in target... Big problem. Please investigate."
                 )
-            else:
-                continue
+            continue
 
         pkey_vals_dict = {}
         # {
@@ -541,7 +559,7 @@ async def compare_data(
                         if not (isinstance(value, Decimal) and value.is_nan())
                         else None
                     )
-                    for key, value in row.items()
+                    for key, value in src_row.items()
                 }
                 dst_row_d = {
                     key: (
@@ -549,7 +567,7 @@ async def compare_data(
                         if not (isinstance(value, Decimal) and value.is_nan())
                         else None
                     )
-                    for key, value in row.items()
+                    for key, value in dst_row.items()
                 }
 
                 if src_row_d != dst_row_d:
@@ -584,15 +602,17 @@ async def compare_100_random_rows(
     3. For each row, ensure the row in the destination is identical
 
     Uses TABLESAMPLE SYSTEM with a dynamically computed percentage based on
-    the estimated row count (pg_class.reltuples), targeting at least 100 rows.
-    The result is always capped at 100 rows via LIMIT.
+    the estimated row count (pg_class.reltuples), targeting at least 100 rows,
+    so only a few pages are read. When the sample has more than 100 rows, 100
+    of them are picked at random (ORDER BY random() over the sampled rows
+    only), so a large sample doesn't favour low primary keys.
     """
     logger.info("Comparing 100 random rows...")
 
     query = """
     SELECT *
     FROM {table} TABLESAMPLE SYSTEM ({tablesample_pct})
-    ORDER BY {order_by_pkeys}
+    ORDER BY random()
     LIMIT 100;
     """
 
