@@ -8,6 +8,7 @@ from unittest.mock import Mock
 from pgbelt.util.dump import _parse_dump_commands
 from pgbelt.util.logs import get_logger
 from pgbelt.util.postgres import analyze_table_pkeys
+from pgbelt.util.pool import connect as pgbelt_connect
 from pgbelt.util.pool import create_pool as pgbelt_create_pool
 from pgbelt.util.pool import subprocess_env
 from pgbelt.util.postgres import precheck_info
@@ -341,6 +342,129 @@ async def _test_diff_schemas_after_setup(configs: dict[str, DbupgradeConfig]):
         assert r["counts_match"] is True, r
         assert r["object_counts"]["tables"]["src"] > 0, r
         assert "indexes" not in r["object_counts"], r
+
+
+async def _test_rerender_definitions(configs: dict[str, DbupgradeConfig]):
+    """
+    STOPS-8387: the destination prints source definitions its own way, and
+    leaves nothing behind. diff-schemas covers the test schema (after Setup
+    and with --full); hand-written definitions show the reprinting here.
+    """
+    rr = pgbelt.util.rerender
+    logger = get_logger("test", "test", "test.rerender")
+    for setname, config in configs.items():
+        if "exodus" in setname:
+            continue
+        for conf in config.expand_schemas():
+            await _rerender_definitions_for(setname, conf, rr, logger)
+
+
+async def _rerender_definitions_for(setname, conf, rr, logger):
+    schema = conf.schema_name
+    src = await pgbelt_connect(conf.src.root_uri)
+    try:
+        defs = await rr.source_definitions(src, schema)
+    finally:
+        await src.close()
+    assert defs["constraints"], f"{setname}: the test schema has CHECKs"
+    dst = await pgbelt_connect(conf.dst.root_uri)
+    try:
+        # The test schema's CHECK is already in its reloaded form.
+        same = await rr.destination_renderings(dst, defs, logger)
+        assert same == [], f"{setname}: already reloaded, same text: {same}"
+
+        q = f'"{schema}"."UsersCapital"'
+        printed = f'{schema}."UsersCapital"'
+        in_list = "(id = ANY (ARRAY[(1)::bigint, (2)::bigint]))"
+        reprinted = await rr.destination_renderings(
+            dst,
+            {
+                "views": [
+                    {"def": f"SELECT u.id FROM {q} u WHERE u.id IN (1, 2);"},
+                    # Doesn't load: no pair, the source's text is kept.
+                    {"def": f'SELECT 1 FROM "{schema}".missing_table;'},
+                ],
+                "constraints": [
+                    {
+                        "name": "ck_id",
+                        "contype": "c",
+                        "def": "CHECK (id IN (1, 2))",
+                        "table_name": q,
+                        "domain_base_type": None,
+                    },
+                    {
+                        "name": "ck_domain",
+                        "contype": "c",
+                        "def": "CHECK (VALUE IN (1, 2)) NOT VALID",
+                        "table_name": None,
+                        "domain_base_type": "integer",
+                    },
+                ],
+                "indexes": [
+                    {
+                        "name": "ix_partial",
+                        "table_name": q,
+                        "def": f"CREATE INDEX ix_partial ON {q} USING btree (id) WHERE id IN (1, 2)",
+                    }
+                ],
+                "policies": [
+                    {"table_name": q, "qual": "id IN (1, 2)", "with_check": None}
+                ],
+                "defaults": [
+                    {
+                        "table_name": q,
+                        "type": "boolean",
+                        "expr": "(1 IN (1, 2))",
+                        "generated": False,
+                    }
+                ],
+            },
+            logger,
+        )
+        assert reprinted == [
+            (
+                f"SELECT u.id FROM {q} u WHERE u.id IN (1, 2)",
+                f" SELECT id\n   FROM {printed} u\n  WHERE {in_list}",
+            ),
+            ("CONSTRAINT ck_id CHECK (id IN (1, 2))", f"CONSTRAINT ck_id CHECK ({in_list})"),
+            (
+                "CONSTRAINT ck_domain CHECK (VALUE IN (1, 2))",
+                "CONSTRAINT ck_domain CHECK ((VALUE = ANY (ARRAY[1, 2])))",
+            ),
+            (
+                f"CREATE INDEX ix_partial ON {q} USING btree (id) WHERE id IN (1, 2)",
+                f"CREATE INDEX ix_partial ON {q} USING btree (id) WHERE {in_list}",
+            ),
+            ("USING (id IN (1, 2))", f"USING ({in_list})"),
+            ("DEFAULT (1 IN (1, 2))", "DEFAULT (1 = ANY (ARRAY[1, 2]))"),
+        ], reprinted
+        # Rolled back: nothing is left on the destination.
+        assert not dst.is_in_transaction()
+        leftovers = await dst.fetchval(
+            "SELECT count(*) FROM pg_class WHERE relname LIKE 'pgbelt_rr%'"
+        )
+        assert leftovers == 0
+    finally:
+        await dst.close()
+
+
+async def _test_diff_schemas_full(configs: dict[str, DbupgradeConfig]):
+    """
+    STOPS-8387: once indexes and constraints are loaded, diff-schemas --full
+    matches, so PGBaaS can fail the stage on a mismatch.
+    """
+    dc = next(iter(configs.values())).dc
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        await pgbelt.cmd.schema.diff_schemas(dc=dc, db=None, full=True, json_mode=True)
+    payload = json.loads(buf.getvalue())
+    compared = [r for r in payload["results"] if r["result"] != "skipped"]
+    assert compared, payload
+    for r in compared:
+        assert r["result"] == "match", r
+        assert r["counts_match"] is True, r
+        assert "indexes" in r["object_counts"], r
+    assert payload["success"], payload
 
 
 async def _test_setup_back_replication(configs: dict[str, DbupgradeConfig]):
@@ -950,6 +1074,7 @@ async def _test_main_workflow(configs: dict[str, DbupgradeConfig]):
     await _test_schema_load_errors_are_reported(configs)
     await _test_setup(configs)
     await _test_diff_schemas_after_setup(configs)
+    await _test_rerender_definitions(configs)
     await _test_multi_schema_rerun_and_reset(configs)
     await _test_setup_back_replication(configs)
     await _test_create_indexes(configs)
@@ -958,6 +1083,7 @@ async def _test_main_workflow(configs: dict[str, DbupgradeConfig]):
     await _test_teardown_forward_replication(configs)
     await _test_sync(configs)
     await _test_diff_sequences(configs)
+    await _test_diff_schemas_full(configs)
 
     # Check if the data is the same before testing teardown
     await _ensure_same_data(configs)
