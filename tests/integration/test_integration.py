@@ -352,95 +352,100 @@ async def _test_rerender_definitions(configs: dict[str, DbupgradeConfig]):
     """
     rr = pgbelt.util.rerender
     logger = get_logger("test", "test", "test.rerender")
-    for setname, conf in configs.items():
+    for setname, config in configs.items():
         if "exodus" in setname:
             continue
-        schema = conf.schema_name
-        src = await pgbelt_connect(conf.src.root_uri)
-        try:
-            defs = await rr.source_definitions(src, schema)
-        finally:
-            await src.close()
-        assert defs["constraints"], f"{setname}: the test schema has CHECKs"
-        dst = await pgbelt_connect(conf.dst.root_uri)
-        try:
-            # The test schema's CHECK is already in its reloaded form.
-            same = await rr.destination_renderings(dst, defs, logger)
-            assert same == [], f"{setname}: already reloaded, same text: {same}"
+        for conf in config.expand_schemas():
+            await _rerender_definitions_for(setname, conf, rr, logger)
 
-            q = f'"{schema}"."UsersCapital"'
-            printed = f'{schema}."UsersCapital"'
-            in_list = "(id = ANY (ARRAY[(1)::bigint, (2)::bigint]))"
-            reprinted = await rr.destination_renderings(
-                dst,
-                {
-                    "views": [
-                        {"def": f"SELECT u.id FROM {q} u WHERE u.id IN (1, 2);"},
-                        # Doesn't load: no pair, the source's text is kept.
-                        {"def": f'SELECT 1 FROM "{schema}".missing_table;'},
-                    ],
-                    "constraints": [
-                        {
-                            "name": "ck_id",
-                            "contype": "c",
-                            "def": "CHECK (id IN (1, 2))",
-                            "table_name": q,
-                            "domain_base_type": None,
-                        },
-                        {
-                            "name": "ck_domain",
-                            "contype": "c",
-                            "def": "CHECK (VALUE IN (1, 2)) NOT VALID",
-                            "table_name": None,
-                            "domain_base_type": "integer",
-                        },
-                    ],
-                    "indexes": [
-                        {
-                            "name": "ix_partial",
-                            "table_name": q,
-                            "def": f"CREATE INDEX ix_partial ON {q} USING btree (id) WHERE id IN (1, 2)",
-                        }
-                    ],
-                    "policies": [
-                        {"table_name": q, "qual": "id IN (1, 2)", "with_check": None}
-                    ],
-                    "defaults": [
-                        {
-                            "table_name": q,
-                            "type": "boolean",
-                            "expr": "(1 IN (1, 2))",
-                            "generated": False,
-                        }
-                    ],
-                },
-                logger,
-            )
-            assert reprinted == [
-                (
-                    f"SELECT u.id FROM {q} u WHERE u.id IN (1, 2)",
-                    f" SELECT id\n   FROM {printed} u\n  WHERE {in_list}",
-                ),
-                ("CONSTRAINT ck_id CHECK (id IN (1, 2))", f"CONSTRAINT ck_id CHECK ({in_list})"),
-                (
-                    "CONSTRAINT ck_domain CHECK (VALUE IN (1, 2))",
-                    "CONSTRAINT ck_domain CHECK ((VALUE = ANY (ARRAY[1, 2])))",
-                ),
-                (
-                    f"CREATE INDEX ix_partial ON {q} USING btree (id) WHERE id IN (1, 2)",
-                    f"CREATE INDEX ix_partial ON {q} USING btree (id) WHERE {in_list}",
-                ),
-                ("USING (id IN (1, 2))", f"USING ({in_list})"),
-                ("DEFAULT (1 IN (1, 2))", "DEFAULT (1 = ANY (ARRAY[1, 2]))"),
-            ], reprinted
-            # Rolled back: nothing is left on the destination.
-            assert not dst.is_in_transaction()
-            leftovers = await dst.fetchval(
-                "SELECT count(*) FROM pg_class WHERE relname LIKE 'pgbelt_rr%'"
-            )
-            assert leftovers == 0
-        finally:
-            await dst.close()
+
+async def _rerender_definitions_for(setname, conf, rr, logger):
+    schema = conf.schema_name
+    src = await pgbelt_connect(conf.src.root_uri)
+    try:
+        defs = await rr.source_definitions(src, schema)
+    finally:
+        await src.close()
+    assert defs["constraints"], f"{setname}: the test schema has CHECKs"
+    dst = await pgbelt_connect(conf.dst.root_uri)
+    try:
+        # The test schema's CHECK is already in its reloaded form.
+        same = await rr.destination_renderings(dst, defs, logger)
+        assert same == [], f"{setname}: already reloaded, same text: {same}"
+
+        q = f'"{schema}"."UsersCapital"'
+        printed = f'{schema}."UsersCapital"'
+        in_list = "(id = ANY (ARRAY[(1)::bigint, (2)::bigint]))"
+        reprinted = await rr.destination_renderings(
+            dst,
+            {
+                "views": [
+                    {"def": f"SELECT u.id FROM {q} u WHERE u.id IN (1, 2);"},
+                    # Doesn't load: no pair, the source's text is kept.
+                    {"def": f'SELECT 1 FROM "{schema}".missing_table;'},
+                ],
+                "constraints": [
+                    {
+                        "name": "ck_id",
+                        "contype": "c",
+                        "def": "CHECK (id IN (1, 2))",
+                        "table_name": q,
+                        "domain_base_type": None,
+                    },
+                    {
+                        "name": "ck_domain",
+                        "contype": "c",
+                        "def": "CHECK (VALUE IN (1, 2)) NOT VALID",
+                        "table_name": None,
+                        "domain_base_type": "integer",
+                    },
+                ],
+                "indexes": [
+                    {
+                        "name": "ix_partial",
+                        "table_name": q,
+                        "def": f"CREATE INDEX ix_partial ON {q} USING btree (id) WHERE id IN (1, 2)",
+                    }
+                ],
+                "policies": [
+                    {"table_name": q, "qual": "id IN (1, 2)", "with_check": None}
+                ],
+                "defaults": [
+                    {
+                        "table_name": q,
+                        "type": "boolean",
+                        "expr": "(1 IN (1, 2))",
+                        "generated": False,
+                    }
+                ],
+            },
+            logger,
+        )
+        assert reprinted == [
+            (
+                f"SELECT u.id FROM {q} u WHERE u.id IN (1, 2)",
+                f" SELECT id\n   FROM {printed} u\n  WHERE {in_list}",
+            ),
+            ("CONSTRAINT ck_id CHECK (id IN (1, 2))", f"CONSTRAINT ck_id CHECK ({in_list})"),
+            (
+                "CONSTRAINT ck_domain CHECK (VALUE IN (1, 2))",
+                "CONSTRAINT ck_domain CHECK ((VALUE = ANY (ARRAY[1, 2])))",
+            ),
+            (
+                f"CREATE INDEX ix_partial ON {q} USING btree (id) WHERE id IN (1, 2)",
+                f"CREATE INDEX ix_partial ON {q} USING btree (id) WHERE {in_list}",
+            ),
+            ("USING (id IN (1, 2))", f"USING ({in_list})"),
+            ("DEFAULT (1 IN (1, 2))", "DEFAULT (1 = ANY (ARRAY[1, 2]))"),
+        ], reprinted
+        # Rolled back: nothing is left on the destination.
+        assert not dst.is_in_transaction()
+        leftovers = await dst.fetchval(
+            "SELECT count(*) FROM pg_class WHERE relname LIKE 'pgbelt_rr%'"
+        )
+        assert leftovers == 0
+    finally:
+        await dst.close()
 
 
 async def _test_diff_schemas_full(configs: dict[str, DbupgradeConfig]):
