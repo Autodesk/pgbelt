@@ -13,6 +13,7 @@ from re import finditer, IGNORECASE, MULTILINE, search, sub as re_sub
 from aiofiles import open as aopen
 from pgbelt.util.pool import create_pool
 from pgbelt.util.pool import subprocess_env
+from pgbelt.util.rerender import rerender_source_dump
 
 RAW = "schema"
 NO_INVALID_NO_INDEX = "no_invalid_constraints_no_indexes"
@@ -682,6 +683,16 @@ async def validate_schema_dump(
             logger.warning(
                 f"Schema diff: {c['src']} {kind} in the source, {c['dst']} in the destination."
             )
+    # A definition loaded from a dump can print differently from the source,
+    # even on the same version, so the destination prints the source's
+    # (STOPS-8387).
+    src_filtered = await rerender_source_dump(
+        config.src.root_uri,
+        config.dst.root_uri,
+        config.schema_name,
+        src_filtered,
+        logger,
+    )
     # Only a PG18+ dump names NOT NULL constraints, see _NAMED_NOT_NULL.
     if (src_version >= PG18_VERSION_NUM) != (dst_version >= PG18_VERSION_NUM):
         if src_version >= PG18_VERSION_NUM:
