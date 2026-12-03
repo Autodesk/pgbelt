@@ -24,6 +24,7 @@ from pgbelt.models.connections import ConnectionsResult
 from pgbelt.models.connections import ConnectionsRow
 from pgbelt.models.connections import ConnectionsSide
 from pgbelt.models.preflight import ExtensionInfo
+from pgbelt.models.preflight import KeywordArgumentInfo
 from pgbelt.models.preflight import PrecheckResult
 from pgbelt.models.preflight import PrecheckSide
 from pgbelt.models.preflight import RelationInfo
@@ -50,7 +51,6 @@ from pgbelt.util.postgres import EXCLUDED_EXTENSIONS
 from typer import Argument
 from typer import Option
 from typer import Typer
-
 
 T = TypeVar("T")
 
@@ -299,6 +299,10 @@ def _build_precheck_side(
             "pglogical_role_dependencies_in_other_databases"
         )
         or 0,
+        keyword_argument_names=[
+            KeywordArgumentInfo(function=k["function"], argument=k["argument"])
+            for k in raw.get("keyword_argument_names") or []
+        ],
     )
 
 
@@ -399,6 +403,8 @@ def _build_diff_schemas_result(
             db=r.get("db", ""),
             result=r.get("result", "skipped"),
             diff=r.get("diff"),
+            object_counts=r.get("object_counts"),
+            counts_match=r.get("counts_match"),
         )
         for r in results
         if isinstance(r, dict)

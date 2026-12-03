@@ -562,6 +562,80 @@ _NAMED_NOT_NULL = re.compile(
 )
 
 
+# Objects per kind in one schema, leaving out anything an extension owns
+# (STOPS-8386). NOT NULL constraints (contype 'n') aren't counted: only PG18+
+# stores them as constraints. Multirange types aren't counted: PostgreSQL
+# creates one per range type itself.
+_OBJECT_COUNTS_QUERY = """
+WITH ns AS (SELECT oid FROM pg_namespace WHERE nspname = $1),
+ext AS (SELECT classid, objid FROM pg_depend WHERE deptype = 'e')
+SELECT kind, count FROM (
+  SELECT 'tables' AS kind, count(*) FROM pg_class c, ns
+    WHERE c.relnamespace = ns.oid AND c.relkind IN ('r', 'p')
+      AND NOT EXISTS (SELECT 1 FROM ext WHERE ext.classid = 'pg_class'::regclass AND ext.objid = c.oid)
+  UNION ALL
+  SELECT 'views', count(*) FROM pg_class c, ns
+    WHERE c.relnamespace = ns.oid AND c.relkind = 'v'
+      AND NOT EXISTS (SELECT 1 FROM ext WHERE ext.classid = 'pg_class'::regclass AND ext.objid = c.oid)
+  UNION ALL
+  SELECT 'materialized_views', count(*) FROM pg_class c, ns
+    WHERE c.relnamespace = ns.oid AND c.relkind = 'm'
+      AND NOT EXISTS (SELECT 1 FROM ext WHERE ext.classid = 'pg_class'::regclass AND ext.objid = c.oid)
+  UNION ALL
+  SELECT 'sequences', count(*) FROM pg_class c, ns
+    WHERE c.relnamespace = ns.oid AND c.relkind = 'S'
+      AND NOT EXISTS (SELECT 1 FROM ext WHERE ext.classid = 'pg_class'::regclass AND ext.objid = c.oid)
+  UNION ALL
+  SELECT 'indexes', count(*) FROM pg_class c, ns
+    WHERE c.relnamespace = ns.oid AND c.relkind IN ('i', 'I')
+      AND NOT EXISTS (SELECT 1 FROM ext WHERE ext.classid = 'pg_class'::regclass AND ext.objid = c.oid)
+      AND NOT EXISTS (
+        SELECT 1 FROM pg_index i JOIN ext ON ext.classid = 'pg_class'::regclass AND ext.objid = i.indrelid
+        WHERE i.indexrelid = c.oid)
+  UNION ALL
+  SELECT 'functions', count(*) FROM pg_proc p, ns
+    WHERE p.pronamespace = ns.oid
+      AND NOT EXISTS (SELECT 1 FROM ext WHERE ext.classid = 'pg_proc'::regclass AND ext.objid = p.oid)
+  UNION ALL
+  SELECT 'constraints', count(*) FROM pg_constraint con, ns
+    WHERE con.connamespace = ns.oid AND con.contype <> 'n'
+      AND NOT EXISTS (SELECT 1 FROM ext WHERE ext.classid = 'pg_class'::regclass AND ext.objid = con.conrelid)
+  UNION ALL
+  SELECT 'triggers', count(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid, ns
+    WHERE c.relnamespace = ns.oid AND NOT t.tgisinternal
+      AND NOT EXISTS (SELECT 1 FROM ext WHERE ext.classid = 'pg_class'::regclass AND ext.objid = c.oid)
+  UNION ALL
+  SELECT 'types', count(*) FROM pg_type t, ns
+    WHERE t.typnamespace = ns.oid AND t.typtype IN ('c', 'e', 'd', 'r')
+      AND (t.typrelid = 0 OR (SELECT relkind FROM pg_class WHERE oid = t.typrelid) = 'c')
+      AND NOT EXISTS (SELECT 1 FROM ext WHERE ext.classid = 'pg_type'::regclass AND ext.objid = t.oid)
+) counts;
+"""
+
+# Indexes and constraints are loaded after the schema (create-indexes,
+# load-constraints), so they're only compared with --full, like the dump.
+_FULL_ONLY_KINDS = ("indexes", "constraints")
+
+
+async def _object_counts(uri: str, schema: str, full: bool) -> dict[str, int]:
+    async with create_pool(uri, min_size=1, max_size=1) as pool:
+        rows = await pool.fetch(_OBJECT_COUNTS_QUERY, schema)
+    return {
+        r["kind"]: int(r["count"])
+        for r in rows
+        if full or r["kind"] not in _FULL_ONLY_KINDS
+    }
+
+
+def _compare_object_counts(
+    src: dict[str, int], dst: dict[str, int]
+) -> tuple[dict[str, dict[str, int]], bool]:
+    counts = {
+        k: {"src": src.get(k, 0), "dst": dst.get(k, 0)} for k in sorted({*src, *dst})
+    }
+    return counts, all(c["src"] == c["dst"] for c in counts.values())
+
+
 def _normalize_schema_dump(dump: str) -> str:
     """Drop the names of NOT NULL constraints from a PG18+ schema dump."""
     return _NAMED_NOT_NULL.sub("NOT NULL", dump)
@@ -587,12 +661,27 @@ async def validate_schema_dump(
         logger.info("Skipping schema diff: table list configured (subset migration).")
         return {"db": config.db, "result": "skipped"}
 
-    src_filtered, dst_filtered, src_version, dst_version = await asyncio.gather(
+    (
+        src_filtered,
+        dst_filtered,
+        src_version,
+        dst_version,
+        src_counts,
+        dst_counts,
+    ) = await asyncio.gather(
         _dump_and_filter_schema(config.src.root_dsn, config.schema_name, logger, full),
         _dump_and_filter_schema(config.dst.root_dsn, config.schema_name, logger, full),
         _server_version_num(config.src.root_uri),
         _server_version_num(config.dst.root_uri),
+        _object_counts(config.src.root_uri, config.schema_name, full),
+        _object_counts(config.dst.root_uri, config.schema_name, full),
     )
+    object_counts, counts_match = _compare_object_counts(src_counts, dst_counts)
+    for kind, c in object_counts.items():
+        if c["src"] != c["dst"]:
+            logger.warning(
+                f"Schema diff: {c['src']} {kind} in the source, {c['dst']} in the destination."
+            )
     # Only a PG18+ dump names NOT NULL constraints, see _NAMED_NOT_NULL.
     if (src_version >= PG18_VERSION_NUM) != (dst_version >= PG18_VERSION_NUM):
         if src_version >= PG18_VERSION_NUM:
@@ -600,24 +689,25 @@ async def validate_schema_dump(
         else:
             dst_filtered = _normalize_schema_dump(dst_filtered)
 
-    if src_filtered == dst_filtered:
+    counts = {"object_counts": object_counts, "counts_match": counts_match}
+    if src_filtered == dst_filtered and counts_match:
         logger.info("Schema diff passed: source and destination match.")
-        return {"db": config.db, "result": "match"}
-    else:
-        from difflib import unified_diff
+        return {"db": config.db, "result": "match", **counts}
 
-        diff = "".join(
-            unified_diff(
-                src_filtered.splitlines(keepends=True),
-                dst_filtered.splitlines(keepends=True),
-                fromfile="source",
-                tofile="destination",
-            )
+    from difflib import unified_diff
+
+    diff = "".join(
+        unified_diff(
+            src_filtered.splitlines(keepends=True),
+            dst_filtered.splitlines(keepends=True),
+            fromfile="source",
+            tofile="destination",
         )
-        logger.warning(
-            f"Schema diff FAILED: source and destination schemas differ.\n{diff}"
-        )
-        return {"db": config.db, "result": "mismatch", "diff": diff}
+    )
+    logger.warning(
+        f"Schema diff FAILED: source and destination schemas differ.\n{diff}"
+    )
+    return {"db": config.db, "result": "mismatch", "diff": diff or None, **counts}
 
 
 async def dump_source_schema(config: DbupgradeConfig, logger: Logger) -> None:
@@ -694,9 +784,43 @@ async def dump_source_schema(config: DbupgradeConfig, logger: Logger) -> None:
     logger.debug("Finished dumping schema.")
 
 
-async def apply_target_schema(config: DbupgradeConfig, logger: Logger) -> None:
+# psql reports a failed statement in a -f script as
+# "psql:<file>:<line>: ERROR:  <message>" on stderr, then runs on. <line> is
+# the line the statement ends on.
+_PSQL_ERROR = re.compile(r"^psql:[^:]*:(\d+): ERROR:\s+(.*)$")
+
+
+# Expected on every load, so not reported:
+# - the dump's preamble SETs a parameter an older target doesn't have, when
+#   pg_dump is newer than the target (transaction_timeout from pg_dump 17);
+# - the dump creates the schema, which the target already has.
+_UNRECOGNIZED_PARAMETER = re.compile(r'^unrecognized configuration parameter "[^"]+"$')
+
+
+def _expected_load_error(error: str, schema: str) -> bool:
+    return bool(_UNRECOGNIZED_PARAMETER.match(error)) or error in (
+        f'schema "{schema}" already exists',
+    )
+
+
+def _schema_load_errors(stderr: str, schema: str) -> list[dict]:
+    """The statements psql reported as failed while running a schema file."""
+    errors = []
+    for line in stderr.splitlines():
+        m = _PSQL_ERROR.match(line)
+        if m and not _expected_load_error(m.group(2).strip(), schema):
+            errors.append({"line": int(m.group(1)), "error": m.group(2).strip()})
+    return errors
+
+
+async def apply_target_schema(config: DbupgradeConfig, logger: Logger) -> list[dict]:
     """
     Load the schema dumped from the source into the target excluding NOT VALID constraints and CREATE INDEX statements.
+
+    psql runs the schema file without ON_ERROR_STOP, so a statement that fails
+    on the target (for example a function that doesn't parse on a newer
+    PostgreSQL version) doesn't stop the load. Those failures are logged and
+    returned, so they aren't lost (STOPS-8386).
     """
     logger.info("Loading schema without constraints...")
 
@@ -707,7 +831,29 @@ async def apply_target_schema(config: DbupgradeConfig, logger: Logger) -> None:
         schema_file(config.schema_dump_key, config.dc, NO_INVALID_NO_INDEX),
     ]
 
-    await _execute_subprocess(command, "Finished loading schema.", logger)
+    p = await asyncio.create_subprocess_exec(
+        command[0],
+        *command[1:],
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        env=subprocess_env(),
+    )
+    out, err = await p.communicate()
+    if p.returncode != 0:
+        raise Exception(
+            f"Couldn't load the schema, psql exited with {p.returncode}.\n"
+            f"  out: {out.decode('utf-8')}\n  err: {err.decode('utf-8')}"
+        )
+    errors = _schema_load_errors(err.decode("utf-8"), config.schema_name)
+    for e in errors:
+        logger.warning(f"Schema load error at line {e['line']}: {e['error']}")
+    if errors:
+        logger.warning(
+            f"{len(errors)} schema statement(s) failed on the target and were "
+            "skipped; see the errors above."
+        )
+    logger.debug("Finished loading schema.")
+    return errors
 
 
 async def dump_dst_not_valid_constraints(

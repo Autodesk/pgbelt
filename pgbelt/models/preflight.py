@@ -70,6 +70,17 @@ class ExtensionInfo(BaseModel):
     in_other_side: Optional[bool] = None
 
 
+class KeywordArgumentInfo(BaseModel):
+    """A source function argument named after a keyword the target has.
+
+    ``function`` is the function's signature (``oid::regprocedure``),
+    ``argument`` the argument's name (STOPS-8386).
+    """
+
+    function: str
+    argument: str
+
+
 class RoleDependencyInfo(BaseModel):
     """An object that depends on a role, from pg_shdepend.
 
@@ -121,6 +132,16 @@ class PrecheckSide(BaseModel):
     # Dependencies on the pglogical role in other databases of the cluster.
     # Only counted: they can belong to another migration.
     pglogical_role_dependencies_in_other_databases: int = 0
+    # Source functions with an argument named after a keyword only the
+    # destination has: CREATE FUNCTION would fail there. See
+    # keyword_arguments_ok (STOPS-8386).
+    keyword_argument_names: list[KeywordArgumentInfo] = []
+
+    @computed_field
+    @property
+    def keyword_arguments_ok(self) -> bool:
+        """Whether every function would load on the destination (STOPS-8386)."""
+        return not self.keyword_argument_names
 
     @computed_field
     @property

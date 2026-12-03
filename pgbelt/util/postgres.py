@@ -1,3 +1,4 @@
+import asyncio
 from logging import Logger
 
 from decimal import Decimal
@@ -929,6 +930,54 @@ WHERE d.refclassid = 'pg_authid'::regclass
   AND d.refobjid = (SELECT oid FROM pg_roles WHERE rolname = $1)
   AND d.dbid NOT IN (0, (SELECT oid FROM pg_database WHERE datname = current_database()));
 """
+
+
+# Keyword categories a function argument name can't use unquoted: C ("can't
+# be a function or type name") and R (reserved). PostgreSQL 17 made JSON a
+# C keyword, for example (STOPS-8386).
+_ARGUMENT_NAME_KEYWORDS_QUERY = (
+    "SELECT word FROM pg_get_keywords() WHERE catcode IN ('C', 'R');"
+)
+
+
+async def keyword_argument_names(
+    src_pool: Pool, dst_pool: Pool, schema: str
+) -> list[dict]:
+    """Source functions with an argument named after a keyword the target has.
+
+    pg_dump prints a function's arguments the way the source server formats
+    them, so an argument name that's only a keyword on the target is left
+    unquoted, and CREATE FUNCTION fails there (for example ``json json`` from
+    PG14 to PG17+). Keywords the source has too are quoted by the source, so
+    only the target's new ones are reported.
+    """
+    src_words, dst_words = await asyncio.gather(
+        src_pool.fetch(_ARGUMENT_NAME_KEYWORDS_QUERY),
+        dst_pool.fetch(_ARGUMENT_NAME_KEYWORDS_QUERY),
+    )
+    new_keywords = sorted(
+        {r["word"] for r in dst_words} - {r["word"] for r in src_words}
+    )
+    if not new_keywords:
+        return []
+    rows = await src_pool.fetch(
+        """
+        SELECT p.oid::regprocedure::text AS function, a.name AS argument
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        CROSS JOIN LATERAL unnest(p.proargnames) AS a(name)
+        WHERE n.nspname = $1
+          AND a.name = ANY($2::text[])
+          AND NOT EXISTS (
+            SELECT 1 FROM pg_depend d
+            WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e'
+          )
+        ORDER BY 1, 2;
+        """,
+        schema,
+        new_keywords,
+    )
+    return [dict(r) for r in rows]
 
 
 async def precheck_info(

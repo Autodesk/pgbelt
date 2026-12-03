@@ -56,15 +56,19 @@ def _config():
     )
 
 
-async def _diff(src_dump, dst_dump, src_version, dst_version):
+async def _diff(src_dump, dst_dump, src_version, dst_version, counts=None):
     versions = {"src-uri": src_version, "dst-uri": dst_version}
     dumps = {"src-dsn": src_dump, "dst-dsn": dst_dump}
+    counts = counts or {"src-uri": {"tables": 1}, "dst-uri": {"tables": 1}}
     with patch(
         "pgbelt.util.dump._dump_and_filter_schema",
         new=AsyncMock(side_effect=lambda dsn, *a, **k: dumps[dsn]),
     ), patch(
         "pgbelt.util.dump._server_version_num",
         new=AsyncMock(side_effect=lambda uri: versions[uri]),
+    ), patch(
+        "pgbelt.util.dump._object_counts",
+        new=AsyncMock(side_effect=lambda uri, *a, **k: counts[uri]),
     ):
         return await validate_schema_dump(_config(), logging.getLogger("t"))
 
@@ -72,13 +76,13 @@ async def _diff(src_dump, dst_dump, src_version, dst_version):
 @pytest.mark.asyncio
 async def test_pg14_source_and_pg18_destination_match():
     result = await _diff(PG14, PG18, 140022, 180004)
-    assert result == {"db": "db", "result": "match"}
+    assert result["result"] == "match"
 
 
 @pytest.mark.asyncio
 async def test_pg18_source_and_pg14_destination_match():
     result = await _diff(PG18, PG14, 180004, 140022)
-    assert result == {"db": "db", "result": "match"}
+    assert result["result"] == "match"
 
 
 @pytest.mark.asyncio
@@ -107,3 +111,25 @@ async def test_a_missing_not_null_is_still_reported():
     result = await _diff(PG14, dst, 140022, 180004)
     assert result["result"] == "mismatch"
     assert "-    classification_tree_id uuid NOT NULL," in result["diff"]
+
+
+@pytest.mark.asyncio
+async def test_a_missing_function_is_reported_by_the_counts():
+    # STOPS-8386: the dumps can match while an object is missing, for example
+    # when it's filtered from the comparison. The counts still catch it.
+    counts = {
+        "src-uri": {"tables": 1, "functions": 3},
+        "dst-uri": {"tables": 1, "functions": 2},
+    }
+    result = await _diff(PG14, PG14, 140022, 140022, counts=counts)
+    assert result["result"] == "mismatch"
+    assert result["counts_match"] is False
+    assert result["object_counts"]["functions"] == {"src": 3, "dst": 2}
+    assert result["object_counts"]["tables"] == {"src": 1, "dst": 1}
+
+
+@pytest.mark.asyncio
+async def test_matching_dumps_and_counts_match():
+    result = await _diff(PG14, PG14, 140022, 140022)
+    assert result["result"] == "match"
+    assert result["counts_match"] is True
