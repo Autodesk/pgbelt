@@ -145,8 +145,9 @@ async def _test_precheck(configs: dict[str, DbupgradeConfig]):
 async def _test_schema_load_errors_are_reported(configs: dict[str, DbupgradeConfig]):
     """
     STOPS-8386: a statement that fails on the destination is reported, not
-    lost. ``json`` is a keyword on PG16+, so this function doesn't parse
-    there; psql runs on past it.
+    lost: psql runs on past it. (In Dev, a PG14 function with an argument
+    named json didn't parse on PG18; both sides are PG16 here, so the
+    statement fails another way.)
     """
     conf = next(iter(configs.values()))
     path = pgbelt.util.dump.schema_file(
@@ -156,8 +157,8 @@ async def _test_schema_load_errors_are_reported(configs: dict[str, DbupgradeConf
     with open(path, "w") as f:
         f.write(
             "SELECT 1;\n"
-            "CREATE FUNCTION public.pgbelt_load_error_test(json json) RETURNS json\n"
-            "    LANGUAGE sql AS 'SELECT 1::json';\n"
+            f'CREATE TABLE "{conf.schema_name}".pgbelt_load_error_test (\n'
+            f'    id integer REFERENCES "{conf.schema_name}".pgbelt_missing_table);\n'
             "SELECT 2;\n"
         )
     errors = await pgbelt.util.dump.apply_target_schema(
@@ -166,7 +167,8 @@ async def _test_schema_load_errors_are_reported(configs: dict[str, DbupgradeConf
     assert len(errors) == 1, errors
     # psql reports the line the statement ends on.
     assert errors[0]["line"] == 3
-    assert 'syntax error at or near "json"' in errors[0]["error"]
+    assert "pgbelt_missing_table" in errors[0]["error"], errors
+    assert "does not exist" in errors[0]["error"], errors
 
 
 async def _test_keyword_argument_names(configs: dict[str, DbupgradeConfig]):

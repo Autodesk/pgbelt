@@ -933,7 +933,7 @@ WHERE d.refclassid = 'pg_authid'::regclass
 
 
 # Keyword categories a function argument name can't use unquoted: C ("can't
-# be a function or type name") and R (reserved). PostgreSQL 16 made JSON a
+# be a function or type name") and R (reserved). PostgreSQL 17 made JSON a
 # C keyword, for example (STOPS-8386).
 _ARGUMENT_NAME_KEYWORDS_QUERY = (
     "SELECT word FROM pg_get_keywords() WHERE catcode IN ('C', 'R');"
@@ -948,7 +948,7 @@ async def keyword_argument_names(
     pg_dump prints a function's arguments the way the source server formats
     them, so an argument name that's only a keyword on the target is left
     unquoted, and CREATE FUNCTION fails there (for example ``json json`` from
-    PG14 to PG16+). Keywords the source has too are quoted by the source, so
+    PG14 to PG17+). Keywords the source has too are quoted by the source, so
     only the target's new ones are reported.
     """
     src_words, dst_words = await asyncio.gather(
