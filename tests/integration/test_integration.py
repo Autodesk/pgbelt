@@ -1,5 +1,6 @@
 import contextlib
 import io
+import os
 import json
 import subprocess
 from time import sleep
@@ -131,6 +132,15 @@ async def _foreign_pglogical_default_acls(config: DbupgradeConfig) -> int:
         )
 
 
+def _single_schema_config(configs: dict[str, DbupgradeConfig]) -> DbupgradeConfig:
+    """A full (not exodus) config with one schema; dict order varies."""
+    return next(
+        c
+        for name, c in configs.items()
+        if "exodus" not in name and not c.tables and len(c.schema_names) == 1
+    )
+
+
 async def _test_precheck(configs: dict[str, DbupgradeConfig]):
     # Run precheck and make sure all green, no red
     pgbelt.cmd.preflight.echo = Mock()
@@ -141,9 +151,80 @@ async def _test_precheck(configs: dict[str, DbupgradeConfig]):
     await _check_status(configs, "unconfigured", "unconfigured")
 
 
+async def _test_schema_load_errors_are_reported(configs: dict[str, DbupgradeConfig]):
+    """
+    STOPS-8386: a statement that fails on the destination is reported, not
+    lost: psql runs on past it. (In Dev, a PG14 function with an argument
+    named json didn't parse on PG18; both sides are PG16 here, so the
+    statement fails another way.)
+    """
+    conf = _single_schema_config(configs)
+    path = pgbelt.util.dump.schema_file(
+        conf.schema_dump_key, conf.dc, pgbelt.util.dump.NO_INVALID_NO_INDEX
+    )
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(
+            "SELECT 1;\n"
+            f'CREATE TABLE "{conf.schema_name}".pgbelt_load_error_test (\n'
+            f'    id integer REFERENCES "{conf.schema_name}".pgbelt_missing_table);\n'
+            "SELECT 2;\n"
+        )
+    errors = await pgbelt.util.dump.apply_target_schema(
+        conf, get_logger(conf.db, conf.dc, "test.load_errors")
+    )
+    assert len(errors) == 1, errors
+    # psql reports the line the statement ends on.
+    assert errors[0]["line"] == 3
+    assert "pgbelt_missing_table" in errors[0]["error"], errors
+    assert "does not exist" in errors[0]["error"], errors
+
+
+async def _test_keyword_argument_names(configs: dict[str, DbupgradeConfig]):
+    """
+    STOPS-8386: the precheck query finds a source function argument named
+    after a keyword only the destination has. Both sides are PG16 here, so
+    the destination's keywords are faked; the function query runs for real.
+    """
+
+    class _DstWithNewKeyword:
+        async def fetch(self, query, *args):
+            return [{"word": "pgbelt_kw_test"}]
+
+    conf = _single_schema_config(configs)
+    schema = conf.schema_name
+    async with pgbelt_create_pool(conf.src.root_uri, min_size=1) as src:
+        await src.execute(
+            f'CREATE FUNCTION "{schema}".pgbelt_kw_arg_test(pgbelt_kw_test integer, other text)'
+            " RETURNS integer LANGUAGE sql AS 'SELECT 1';"
+        )
+        try:
+            found = await pgbelt.util.postgres.keyword_argument_names(
+                src, _DstWithNewKeyword(), schema
+            )
+        finally:
+            await src.execute(
+                f'DROP FUNCTION "{schema}".pgbelt_kw_arg_test(integer, text);'
+            )
+    assert found == [
+        {
+            "function": (
+                f"{schema}.pgbelt_kw_arg_test(integer,text)"
+                if schema != "public"
+                else "pgbelt_kw_arg_test(integer,text)"
+            ),
+            "argument": "pgbelt_kw_test",
+        }
+    ], found
+
+
 async def _test_setup(configs: dict[str, DbupgradeConfig]):
     # Run Setup on the dc of the first config to run against all DBs in that dc
-    await pgbelt.cmd.setup.setup(db=None, dc=configs[list(configs.keys())[0]].dc)
+    results = await pgbelt.cmd.setup.setup(
+        db=None, dc=configs[list(configs.keys())[0]].dc
+    )
+    # STOPS-8386: every statement of the test schema loads on the destination.
+    assert results and all(r["schema_load_errors"] == [] for r in results), results
 
     # Ensure Schema in the destination doesn't have NOT VALID, no non-unique Indexes across all DB pairs.
     # FK-required CREATE UNIQUE INDEX statements ARE expected because they must be present
@@ -237,6 +318,29 @@ async def _test_multi_schema_rerun_and_reset(configs: dict[str, DbupgradeConfig]
         await _check_status(configs, "replicating", "unconfigured")
         await _wait_for_initial_sync(configs)
         await _check_multi_schema_pglogical_objects(configs)
+
+
+async def _test_diff_schemas_after_setup(configs: dict[str, DbupgradeConfig]):
+    """
+    STOPS-8386: after Setup, the schemas and the object counts match. Indexes
+    and constraints load later, so they're compared with --full only.
+    """
+    dc = next(iter(configs.values())).dc
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        # full is passed: called from Python, its default is Typer's Option.
+        await pgbelt.cmd.schema.diff_schemas(
+            dc=dc, db=None, full=False, json_mode=True
+        )
+    payload = json.loads(buf.getvalue())
+    assert payload["success"], payload
+    compared = [r for r in payload["results"] if r["result"] != "skipped"]
+    assert compared, payload
+    for r in compared:
+        assert r["result"] == "match", r
+        assert r["counts_match"] is True, r
+        assert r["object_counts"]["tables"]["src"] > 0, r
+        assert "indexes" not in r["object_counts"], r
 
 
 async def _test_setup_back_replication(configs: dict[str, DbupgradeConfig]):
@@ -842,7 +946,10 @@ async def _test_main_workflow(configs: dict[str, DbupgradeConfig]):
     await _add_foreign_pglogical_role(configs)
     await _test_precheck(configs)
     await _test_precheck_extension_tables(configs)
+    await _test_keyword_argument_names(configs)
+    await _test_schema_load_errors_are_reported(configs)
     await _test_setup(configs)
+    await _test_diff_schemas_after_setup(configs)
     await _test_multi_schema_rerun_and_reset(configs)
     await _test_setup_back_replication(configs)
     await _test_create_indexes(configs)
