@@ -132,6 +132,15 @@ async def _foreign_pglogical_default_acls(config: DbupgradeConfig) -> int:
         )
 
 
+def _single_schema_config(configs: dict[str, DbupgradeConfig]) -> DbupgradeConfig:
+    """A full (not exodus) config with one schema; dict order varies."""
+    return next(
+        c
+        for name, c in configs.items()
+        if "exodus" not in name and not c.tables and len(c.schema_names) == 1
+    )
+
+
 async def _test_precheck(configs: dict[str, DbupgradeConfig]):
     # Run precheck and make sure all green, no red
     pgbelt.cmd.preflight.echo = Mock()
@@ -149,7 +158,7 @@ async def _test_schema_load_errors_are_reported(configs: dict[str, DbupgradeConf
     named json didn't parse on PG18; both sides are PG16 here, so the
     statement fails another way.)
     """
-    conf = next(iter(configs.values()))
+    conf = _single_schema_config(configs)
     path = pgbelt.util.dump.schema_file(
         conf.schema_dump_key, conf.dc, pgbelt.util.dump.NO_INVALID_NO_INDEX
     )
@@ -182,7 +191,7 @@ async def _test_keyword_argument_names(configs: dict[str, DbupgradeConfig]):
         async def fetch(self, query, *args):
             return [{"word": "pgbelt_kw_test"}]
 
-    conf = next(iter(configs.values()))
+    conf = _single_schema_config(configs)
     schema = conf.schema_name
     async with pgbelt_create_pool(conf.src.root_uri, min_size=1) as src:
         await src.execute(
