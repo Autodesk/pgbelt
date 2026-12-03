@@ -319,7 +319,10 @@ async def _test_diff_schemas_after_setup(configs: dict[str, DbupgradeConfig]):
     dc = next(iter(configs.values())).dc
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        await pgbelt.cmd.schema.diff_schemas(dc=dc, db=None, json_mode=True)
+        # full is passed: called from Python, its default is Typer's Option.
+        await pgbelt.cmd.schema.diff_schemas(
+            dc=dc, db=None, full=False, json_mode=True
+        )
     payload = json.loads(buf.getvalue())
     assert payload["success"], payload
     compared = [r for r in payload["results"] if r["result"] != "skipped"]
