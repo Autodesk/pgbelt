@@ -245,19 +245,13 @@ async def _test_invalid_indexes(configs: dict[str, DbupgradeConfig]):
     assert found[0]["definition"].startswith("CREATE UNIQUE INDEX pgbelt_invalid_idx")
 
 
-def _first_full_config(configs: dict[str, DbupgradeConfig]) -> DbupgradeConfig:
-    return next(
-        c for name, c in configs.items() if "exodus" not in name and not c.tables
-    )
-
-
 async def _add_invalid_source_indexes(configs: dict[str, DbupgradeConfig]):
     """
     STOPS-8389: before Setup, two indexes on the source are marked invalid,
     one new and one with the same definition as a valid index (like the
     _ccnew index a failed REINDEX CONCURRENTLY leaves).
     """
-    conf = _first_full_config(configs)
+    conf = _single_schema_config(configs)
     t = f'"{conf.schema_name}"."UsersCapital"'
     async with pgbelt_create_pool(conf.src.root_uri, min_size=1) as pool:
         await pool.execute(
@@ -272,7 +266,7 @@ async def _add_invalid_source_indexes(configs: dict[str, DbupgradeConfig]):
 
 async def _check_invalid_source_indexes(configs: dict[str, DbupgradeConfig]):
     """STOPS-8389: CreateIndexes built the invalid index, valid, and skipped the duplicate."""
-    conf = _first_full_config(configs)
+    conf = _single_schema_config(configs)
     async with pgbelt_create_pool(conf.dst.root_uri, min_size=1) as pool:
         rows = await pool.fetch(
             "SELECT c.relname, i.indisvalid FROM pg_index i"
