@@ -5,6 +5,7 @@ from pgbelt.util.pool import create_pool
 from pgbelt.cmd.helpers import run_with_configs
 from pgbelt.config.models import DbupgradeConfig
 from pgbelt.util.logs import get_logger
+from pgbelt.util.pglogical import foreign_node_message
 from pgbelt.util.pglogical import role_taken_message
 from pgbelt.util.postgres import analyze_table_pkeys
 from pgbelt.util.postgres import EXCLUDED_EXTENSIONS
@@ -421,6 +422,58 @@ def _pglogical_role_lines(side: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _foreign_node_lines(side: dict) -> str:
+    """A pglogical node another tool made on one side (STOPS-8378).
+
+    Setup uses it if its interface connection string works; that's noted in
+    yellow. Otherwise Setup can't run, which is red, with the fix.
+    """
+    node = side.get("foreign_pglogical_node")
+    if not node:
+        return ""
+    name = node.get("name", "?")
+    if node.get("interface_ok"):
+        lines = [
+            style(
+                f"\npglogical node {name} wasn't created by pgbelt. Its interface "
+                f"works, so Setup uses it instead of creating its own; teardown "
+                f"never drops it.",
+                "yellow",
+            )
+        ]
+    else:
+        lines = [
+            style(
+                "\n"
+                + foreign_node_message(
+                    name, node.get("interface_dsn"), node.get("interface_error")
+                ),
+                "red",
+            )
+        ]
+    lines.append(f"- interface: {node.get('interface_dsn') or 'none'}")
+    lines.append(
+        f"- replication sets: {', '.join(node.get('replication_sets') or []) or 'none'}"
+    )
+    for slot in node.get("slots") or []:
+        state = "active" if slot.get("active") else "inactive"
+        lines.append(
+            f"- slot {slot.get('slot_name')} ({slot.get('plugin') or '?'}, {state})"
+        )
+    for w in node.get("walsenders") or []:
+        lines.append(
+            f"- walsender {w.get('application_name') or '?'} as "
+            f"{w.get('usename') or '?'} from {w.get('client_addr') or 'local'} "
+            f"({w.get('state') or '?'})"
+        )
+    if node.get("uses_pglogical_role"):
+        lines.append(
+            f"- uses pgbelt's pglogical role {side.get('pglogical_role')}: "
+            f"teardown won't revoke from or drop it"
+        )
+    return "\n".join(lines) + "\n"
+
+
 def _keyword_argument_lines(side: dict) -> str:
     """Source functions whose argument names pgbelt quotes for the destination.
 
@@ -711,6 +764,7 @@ async def _print_prechecks(results: list[dict]) -> list[list]:
         + "\n"
         + _qpm_line(r["src"])
         + _pglogical_role_lines(r["src"])
+        + _foreign_node_lines(r["src"])
         + _keyword_argument_lines(r["src"])
         + _invalid_index_lines(r["src"])
     )
@@ -742,6 +796,7 @@ async def _print_prechecks(results: list[dict]) -> list[list]:
         + "\n"
         + _qpm_line(r["dst"])
         + _pglogical_role_lines(r["dst"])
+        + _foreign_node_lines(r["dst"])
     )
 
     echo(destination_display_string)

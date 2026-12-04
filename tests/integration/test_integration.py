@@ -13,7 +13,10 @@ from pgbelt.util.pool import create_pool as pgbelt_create_pool
 from pgbelt.util.pool import subprocess_env
 from pgbelt.util.postgres import precheck_info
 from pgbelt.util.pglogical import PGBELT_ROLE_COMMENT
+from pgbelt.util.pglogical import ForeignNodeError
 from pgbelt.util.pglogical import PglogicalRoleTakenError
+from pgbelt.util.pglogical import foreign_node_report
+from pgbelt.util.pglogical import local_node_name
 from pgbelt.util.pglogical import cleanup_all_pglogical
 from pgbelt.util.pglogical import configure_pgl
 from pgbelt.util.pglogical import pglogical_role_status
@@ -1392,3 +1395,133 @@ async def test_analyze_table_pkeys_excludes_non_base_tables(
     assert (
         "pgbelt_ext_config" not in found
     ), f"analyze_table_pkeys returned an extension-owned table: {found}"
+
+
+async def _wait_for_src_resync(config: DbupgradeConfig, table: str) -> None:
+    """Wait until back replication's re-sync of ``table`` on the source is done."""
+    for _ in range(STATUS_TIMEOUT_SECONDS):
+        async with create_pool(config.src.root_uri, min_size=1) as pool:
+            status = await pool.fetchval(
+                "SELECT sync_status::text FROM pglogical.local_sync_status "
+                "WHERE sync_relname = $1;",
+                table,
+            )
+        if status == "r":
+            return
+        await asyncio.sleep(1)
+    raise AssertionError(f"Re-sync of {table} on the source didn't finish: {status}")
+
+
+# STOPS-8378: another tool (for example AWS DMS's pglogical CDC) already made
+# the source a pglogical node. pglogical allows one node per database, so
+# pgbelt uses that node when its interface connection string works: Setup
+# adds pgbelt's replication set and subscriptions to it, and teardown never
+# drops it. With a broken interface ("dummy", as DMS leaves it), precheck
+# flags it and Setup refuses before changing anything.
+@pytest.mark.asyncio
+async def test_existing_pglogical_node_is_used_or_flagged(setup_db_upgrade_configs):
+    import pgbelt.cmd.setup
+    import pgbelt.cmd.status
+    import pgbelt.cmd.teardown
+
+    config = setup_db_upgrade_configs["public-full"]
+    configs = {"public-full": config}
+    db, dc = config.db, config.dc
+    role = config.src.pglogical_user.name
+    logger = get_logger(db, dc, "test_existing_pglogical_node")
+    other = "other_tool"
+
+    async with create_pool(config.src.root_uri, min_size=1) as pool:
+        await pool.execute("CREATE EXTENSION IF NOT EXISTS pglogical;")
+        await pool.execute(
+            f"SELECT pglogical.create_node(node_name := '{other}', dsn := 'dummy');"
+        )
+        await pool.execute("SELECT pglogical.create_replication_set('other_tool_set');")
+        try:
+            report = await foreign_node_report(pool, role, logger)
+            assert report is not None
+            assert report["name"] == other
+            assert report["interface_dsn"] == "dummy"
+            assert report["interface_ok"] is False
+            assert report["interface_error"]
+            assert "other_tool_set" in report["replication_sets"]
+            assert report["uses_pglogical_role"] is False
+
+            with pytest.raises(ForeignNodeError, match=other):
+                await pgbelt.cmd.setup.setup(db=db, dc=dc)
+            # Refused before changing anything.
+            assert await pglogical_role_status(pool, role) == "absent"
+            assert await local_node_name(pool) == other
+
+            # Give the node a working interface: the other tool's node,
+            # re-made with a connection string that reaches this database.
+            await pool.execute(f"SELECT pglogical.drop_node('{other}');")
+            await pool.execute(
+                f"SELECT pglogical.create_node(node_name := '{other}', dsn := $1);",
+                config.src.root_dsn,
+            )
+            await pool.execute(
+                "SELECT pglogical.create_replication_set('other_tool_set');"
+            )
+            report = await foreign_node_report(pool, role, logger)
+            assert report["interface_ok"] is True, report
+            assert report["interface_dsn"].endswith("password=***")
+
+            await pgbelt.cmd.setup.setup(db=db, dc=dc)
+            assert await local_node_name(pool) == other
+            assert (
+                await pool.fetchval(
+                    """SELECT n.node_name FROM pglogical.replication_set s
+                JOIN pglogical.node n ON n.node_id = s.set_nodeid
+                WHERE s.set_name = $1;""",
+                    config.replication_set,
+                )
+                == other
+            )
+            await _check_status(configs, "replicating", "unconfigured", db=db)
+            await _wait_for_initial_sync(configs)
+
+            await pgbelt.cmd.setup.setup_back_replication(db=db, dc=dc)
+            await _check_status(configs, "replicating", "replicating", db=db)
+
+            # A re-sync on back replication connects to the source through
+            # the adopted node's interface.
+            await pool.execute(
+                "SELECT pglogical.alter_subscription_resynchronize_table("
+                "$1, 'public.fruits');",
+                config.back_subscription,
+            )
+            await _wait_for_src_resync(config, "fruits")
+
+            # --full would drop the extension, and the other tool's node with
+            # it: refused before changing anything.
+            with pytest.raises(ForeignNodeError, match="Run without --full"):
+                await pgbelt.cmd.teardown.teardown(db=db, dc=dc, full=True)
+            await _check_status(configs, "replicating", "replicating", db=db)
+
+            await pgbelt.cmd.teardown.teardown(db=db, dc=dc, full=False)
+            await _check_status(configs, "unconfigured", "unconfigured", db=db)
+            assert await local_node_name(pool) == other
+            assert await pool.fetchval(
+                "SELECT count(*) FROM pglogical.replication_set "
+                "WHERE set_name = 'other_tool_set';"
+            )
+            assert not await pool.fetchval(
+                "SELECT count(*) FROM pglogical.replication_set "
+                "WHERE set_name = $1;",
+                config.replication_set,
+            )
+            assert await pglogical_role_status(pool, role) == "absent"
+            async with create_pool(config.dst.root_uri, min_size=1) as dst_pool:
+                assert await local_node_name(dst_pool) is None
+        finally:
+            # Leave no subscription, so no slot, behind for the fixture's
+            # DROP DATABASE.
+            async with create_pool(config.dst.root_uri, min_size=1) as dst_pool:
+                for p in (dst_pool, pool):
+                    with contextlib.suppress(Exception):
+                        await p.execute(
+                            "SELECT pglogical.drop_subscription(sub_name, true) "
+                            "FROM pglogical.subscription;"
+                        )
+            await pool.execute(f"SELECT pglogical.drop_node('{other}', true);")

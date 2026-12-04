@@ -109,6 +109,46 @@ class RoleDependencyInfo(BaseModel):
     fix: Optional[str] = None
 
 
+class ReplicationSlotInfo(BaseModel):
+    """A replication slot in the database that isn't pgbelt's (STOPS-8378)."""
+
+    slot_name: str
+    plugin: Optional[str] = None
+    active: bool = False
+
+
+class WalsenderInfo(BaseModel):
+    """An active walsender for the database that isn't pgbelt's (STOPS-8378)."""
+
+    application_name: str = ""
+    usename: Optional[str] = None
+    state: Optional[str] = None
+    client_addr: Optional[str] = None
+
+
+class ForeignPglogicalNodeInfo(BaseModel):
+    """The database's pglogical node, made by another tool (STOPS-8378).
+
+    pglogical allows one node per database, so Setup uses this node instead of
+    creating its own, but only if ``interface_ok``: pglogical connects to the
+    database with the node's interface connection string to copy and re-sync
+    tables. ``interface_dsn`` has its password replaced by ***.
+    ``uses_pglogical_role`` is true when the node, or a replication
+    connection that isn't pgbelt's, uses pgbelt's pglogical role; teardown
+    then leaves the role alone.
+    """
+
+    name: str
+    interface_name: Optional[str] = None
+    interface_dsn: Optional[str] = None
+    interface_ok: bool
+    interface_error: Optional[str] = None
+    replication_sets: list[str] = []
+    slots: list[ReplicationSlotInfo] = []
+    walsenders: list[WalsenderInfo] = []
+    uses_pglogical_role: bool = False
+
+
 class PrecheckSide(BaseModel):
     """Precheck data for one side (source or destination) of a migration pair."""
 
@@ -153,6 +193,20 @@ class PrecheckSide(BaseModel):
     # Indexes PostgreSQL marks invalid: pg_dump leaves them out. See
     # indexes_ok (STOPS-8388).
     invalid_indexes: list[InvalidIndexInfo] = []
+    # A pglogical node pgbelt didn't create, None if there's none. See
+    # pglogical_node_ok (STOPS-8378).
+    foreign_pglogical_node: Optional[ForeignPglogicalNodeInfo] = None
+
+    @computed_field
+    @property
+    def pglogical_node_ok(self) -> bool:
+        """Whether Setup can use this database's pglogical node (STOPS-8378).
+
+        True if there's no node, it's pgbelt's, or another tool's node has a
+        working interface connection string.
+        """
+        node = self.foreign_pglogical_node
+        return node is None or node.interface_ok
 
     @computed_field
     @property
