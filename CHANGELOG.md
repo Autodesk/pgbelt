@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.4.1](https://github.com/Autodesk/pgbelt/compare/v1.4.0...v1.4.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* diff-schemas treats a quoted lowercase name as the unquoted one ([#1026](https://github.com/Autodesk/pgbelt/issues/1026)) ([1f8f993](https://github.com/Autodesk/pgbelt/commit/1f8f9938fbbc0dbb94737582621a028ed9bc7a83))
+* quote argument names that are keywords on the destination when dumping the schema (STOPS-8393) ([#1028](https://github.com/Autodesk/pgbelt/issues/1028)) ([dbd0fda](https://github.com/Autodesk/pgbelt/commit/dbd0fda1fff4f479540380daf077c294cf3c82d5))
+
 ## [1.4.0](https://github.com/Autodesk/pgbelt/compare/v1.3.0...v1.4.0) (2026-12-03)
 
 
