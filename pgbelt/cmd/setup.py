@@ -17,6 +17,7 @@ from pgbelt.util.pglogical import configure_pgl
 from pgbelt.util.pglogical import configure_replication_set
 from pgbelt.util.pglogical import configure_subscription
 from pgbelt.util.pglogical import grant_pgl
+from pgbelt.util.pglogical import require_usable_node
 from pgbelt.util.postgres import analyze_table_pkeys
 from typer import Option
 
@@ -89,6 +90,13 @@ async def setup(
     try:
         src_logger = get_logger(conf.db, conf.dc, "setup.src")
         dst_logger = get_logger(conf.db, conf.dc, "setup.dst")
+
+        # STOPS-8378: a pglogical node another tool made is used only if its
+        # interface works. Check both sides before changing anything.
+        await gather(
+            require_usable_node(src_root_pool, src_logger),
+            require_usable_node(dst_root_pool, dst_logger),
+        )
 
         # Clean up any pglogical artifacts from a previous migration on the source.
         # This handles the case where the source was previously a destination in an

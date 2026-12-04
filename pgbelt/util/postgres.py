@@ -6,6 +6,7 @@ from asyncpg import Pool
 from asyncpg import Record
 from asyncpg.exceptions import UndefinedObjectError
 
+from pgbelt.util.pglogical import foreign_node_report
 from pgbelt.util.pglogical import pglogical_role_status
 
 # Extensions whose tables pgbelt must never copy. pglogical's tables hold the
@@ -1164,6 +1165,12 @@ async def precheck_info(
     )
     result["pglogical_role_dependencies_in_other_databases"] = await pool.fetchval(
         PGLOGICAL_ROLE_DEPENDENCIES_IN_OTHER_DATABASES_QUERY, pglogical_role
+    )
+
+    # STOPS-8378: a pglogical node another tool made. Setup uses it only if
+    # its interface connection string works.
+    result["foreign_pglogical_node"] = await foreign_node_report(
+        pool, pglogical_role, logger
     )
 
     result["qpm_plan_counts"] = await get_qpm_plan_counts(pool, logger)

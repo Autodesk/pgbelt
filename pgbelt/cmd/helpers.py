@@ -24,6 +24,7 @@ from pgbelt.models.connections import ConnectionsResult
 from pgbelt.models.connections import ConnectionsRow
 from pgbelt.models.connections import ConnectionsSide
 from pgbelt.models.preflight import ExtensionInfo
+from pgbelt.models.preflight import ForeignPglogicalNodeInfo
 from pgbelt.models.preflight import InvalidIndexInfo
 from pgbelt.models.preflight import KeywordArgumentInfo
 from pgbelt.models.preflight import PrecheckResult
@@ -307,6 +308,11 @@ def _build_precheck_side(
         invalid_indexes=[
             InvalidIndexInfo(**i) for i in raw.get("invalid_indexes") or []
         ],
+        foreign_pglogical_node=(
+            ForeignPglogicalNodeInfo(**raw["foreign_pglogical_node"])
+            if raw.get("foreign_pglogical_node")
+            else None
+        ),
     )
 
 

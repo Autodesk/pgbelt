@@ -1,3 +1,4 @@
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from logging import Logger
@@ -13,6 +14,8 @@ from asyncpg.exceptions import UndefinedFunctionError
 from asyncpg.exceptions import UndefinedObjectError
 from asyncpg.exceptions import UndefinedTableError
 from asyncpg.exceptions import UniqueViolationError
+from pgbelt.util.dblink import check_connectivity_via_dblink
+from pgbelt.util.dblink import ensure_dblink
 
 # Key for the advisory lock that serializes changes to the objects every pgbelt
 # migration in a database shares: the pglogical role, extension and node.
@@ -35,6 +38,39 @@ RoleStatus = Literal["absent", "pgbelt", "legacy", "foreign"]
 
 class PglogicalRoleTakenError(Exception):
     """The configured pglogical role exists and pgbelt didn't create it."""
+
+
+# pglogical allows one local node per database. pgbelt names its node pg1 on
+# the source and pg2 on the destination. A local node with any other name was
+# made by another tool, for example AWS DMS's pglogical CDC (STOPS-8378).
+PGBELT_NODE_NAMES = ("pg1", "pg2")
+
+
+class ForeignNodeError(Exception):
+    """The database's pglogical node isn't pgbelt's, and pgbelt can't use it."""
+
+
+_DSN_PASSWORD = re.compile(r"(password\s*=\s*)('(?:[^'\\]|\\.)*'|\S+)", re.IGNORECASE)
+_URI_PASSWORD = re.compile(r"(://[^:/@\s]*:)([^@\s]*)(@)")
+_DSN_USER = re.compile(r"(?:^|\s)user\s*=\s*('(?:[^'\\]|\\.)*'|\S+)", re.IGNORECASE)
+_URI_USER = re.compile(r"^postgres(?:ql)?://([^:/@\s]+)[:@]", re.IGNORECASE)
+
+
+def redact_dsn(dsn: str | None) -> str | None:
+    """``dsn`` with its password replaced by ``***``, key=value or URI form."""
+    if not dsn:
+        return dsn
+    return _URI_PASSWORD.sub(r"\1***\3", _DSN_PASSWORD.sub(r"\1***", dsn))
+
+
+def dsn_user(dsn: str | None) -> str | None:
+    """The user a connection string names, or None if it names none."""
+    if not dsn:
+        return None
+    match = _DSN_USER.search(dsn) or _URI_USER.search(dsn)
+    if not match:
+        return None
+    return match.group(1).strip("'")
 
 
 def quote_role(role: str) -> str:
@@ -230,12 +266,18 @@ async def configure_replication_set(
 async def configure_node(pool: Pool, name: str, dsn: str, logger: Logger) -> None:
     """
     Set up a pglogical node. pglogical allows one node per database, so every
-    migration in a database shares it.
+    migration in a database shares it. If another tool already made the
+    node, pgbelt uses it when its interface connection string works, and
+    raises ForeignNodeError otherwise (STOPS-8378).
     """
     logger.info(f"Configuring node {name}...")
     async with shared_objects_lock(pool):
-        if await local_node_name(pool) == name:
+        existing = await local_node_name(pool)
+        if existing == name:
             logger.debug(f"Node {name} already exists")
+            return
+        if existing is not None and existing not in PGBELT_NODE_NAMES:
+            await _adopt_foreign_node(pool, existing, logger)
             return
         async with pool.acquire() as conn:
             async with conn.transaction():
@@ -252,6 +294,162 @@ async def configure_node(pool: Pool, name: str, dsn: str, logger: Logger) -> Non
                         logger.debug(f"Node {name} already exists")
                     else:
                         raise e
+
+
+async def local_node(pool: Pool) -> dict | None:
+    """
+    This database's pglogical node: ``node_id``, ``node_name``, and its local
+    interface's ``if_name`` and ``if_dsn``. None if it has no node.
+    """
+    try:
+        row = await pool.fetchrow("""SELECT n.node_id, n.node_name, i.if_name, i.if_dsn
+            FROM pglogical.local_node l
+            JOIN pglogical.node n ON n.node_id = l.node_id
+            LEFT JOIN pglogical.node_interface i
+                ON i.if_id = l.node_local_interface;""")
+    except (InvalidSchemaNameError, UndefinedTableError):
+        return None
+    return dict(row) if row else None
+
+
+async def foreign_local_node(pool: Pool) -> dict | None:
+    """This database's pglogical node if pgbelt didn't create it, else None."""
+    node = await local_node(pool)
+    if node is None or node["node_name"] in PGBELT_NODE_NAMES:
+        return None
+    return node
+
+
+async def check_node_interface(
+    pool: Pool, dsn: str | None, logger: Logger
+) -> tuple[bool, str | None]:
+    """
+    Whether this database can connect to itself with a node's interface
+    connection string, as pglogical does for a table copy or re-sync. Tested
+    from the database server with dblink, which pgbelt creates if needed.
+    Returns ``(ok, error)``; the error never contains the password.
+    """
+    if not dsn or not dsn.strip():
+        return False, "the node has no interface connection string"
+    try:
+        await ensure_dblink(pool, logger)
+    except Exception as e:
+        return False, f"could not create dblink to test it: {type(e).__name__}: {e}"
+    ok, error = await check_connectivity_via_dblink(pool, dsn, logger)
+    return ok, redact_dsn(error)
+
+
+def foreign_node_message(node_name: str, dsn: str | None, error: str | None) -> str:
+    """What's wrong with a node pgbelt can't use, and how to fix it."""
+    return (
+        f"This database already has pglogical node {node_name}, which pgbelt "
+        f"didn't create. pglogical allows one node per database, so pgbelt "
+        f"would use it, but its interface connection string "
+        f"({redact_dsn(dsn) or 'none'}) doesn't work: {error}. pglogical uses "
+        f"it to copy and re-sync tables. Give the node a working interface "
+        f"that reaches this database, or stop the tool that uses it and drop "
+        f"it: SELECT pglogical.drop_node('{node_name}');"
+    )
+
+
+async def foreign_node_uses_role(pool: Pool, role: str) -> bool:
+    """
+    Whether a pglogical node pgbelt didn't create uses ``role``: its
+    interface connects as ``role``, or a replication connection that isn't
+    pgbelt's does. pgbelt then leaves the role, and its privileges, alone.
+    """
+    node = await foreign_local_node(pool)
+    if node is None:
+        return False
+    if dsn_user(node.get("if_dsn")) == role:
+        return True
+    return bool(
+        await pool.fetchval(
+            """SELECT EXISTS (
+                SELECT 1 FROM pg_stat_replication
+                WHERE usename = $1
+                  AND application_name NOT LIKE 'pg1\\_pg2%'
+                  AND application_name NOT LIKE 'pg2\\_pg1%');""",
+            role,
+        )
+    )
+
+
+async def foreign_node_report(pool: Pool, role: str, logger: Logger) -> dict | None:
+    """
+    For precheck: this database's pglogical node if pgbelt didn't create it,
+    with what Setup needs to know to use it. None if there's no such node.
+
+    ``interface_ok`` says whether its interface connection string works (see
+    check_node_interface). Setup uses the node only if it does. Also lists
+    its replication sets, the replication slots and active walsenders in this
+    database that aren't pgbelt's, and whether it uses pgbelt's pglogical
+    role.
+    """
+    node = await foreign_local_node(pool)
+    if node is None:
+        return None
+    logger.info(f"Found pglogical node {node['node_name']}, not created by pgbelt")
+    ok, error = await check_node_interface(pool, node.get("if_dsn"), logger)
+    sets = await pool.fetch(
+        "SELECT set_name FROM pglogical.replication_set "
+        "WHERE set_nodeid = $1 ORDER BY set_name;",
+        node["node_id"],
+    )
+    slots = await pool.fetch(
+        """SELECT slot_name, plugin, active FROM pg_replication_slots
+        WHERE database = current_database()
+          AND slot_name NOT LIKE '%pg1\\_pg2%'
+          AND slot_name NOT LIKE '%pg2\\_pg1%'
+        ORDER BY slot_name;"""
+    )
+    walsenders = await pool.fetch("""SELECT r.application_name, r.usename, r.state,
+            host(r.client_addr) AS client_addr
+        FROM pg_stat_replication r
+        JOIN pg_stat_activity a ON a.pid = r.pid
+        WHERE a.datname = current_database()
+          AND r.application_name NOT LIKE 'pg1\\_pg2%'
+          AND r.application_name NOT LIKE 'pg2\\_pg1%'
+        ORDER BY r.application_name;""")
+    return {
+        "name": node["node_name"],
+        "interface_name": node.get("if_name"),
+        "interface_dsn": redact_dsn(node.get("if_dsn")),
+        "interface_ok": ok,
+        "interface_error": error,
+        "replication_sets": [r["set_name"] for r in sets],
+        "slots": [dict(r) for r in slots],
+        "walsenders": [dict(r) for r in walsenders],
+        "uses_pglogical_role": await foreign_node_uses_role(pool, role),
+    }
+
+
+async def require_usable_node(pool: Pool, logger: Logger) -> str | None:
+    """
+    Raise ForeignNodeError if this database has a pglogical node pgbelt didn't
+    create and its interface connection string doesn't work. Returns that
+    node's name if it works, None if there's no such node. Setup calls this
+    on both sides before changing anything.
+    """
+    node = await foreign_local_node(pool)
+    if node is None:
+        return None
+    ok, error = await check_node_interface(pool, node.get("if_dsn"), logger)
+    if not ok:
+        raise ForeignNodeError(
+            foreign_node_message(node["node_name"], node.get("if_dsn"), error)
+        )
+    return node["node_name"]
+
+
+async def _adopt_foreign_node(pool: Pool, node_name: str, logger: Logger) -> None:
+    """Use another tool's node if its interface works; else raise."""
+    await require_usable_node(pool, logger)
+    logger.warning(
+        f"Using pglogical node {node_name}, which pgbelt didn't create: "
+        f"pglogical allows one node per database. pgbelt adds its replication "
+        f"set and subscriptions to it, and never drops it."
+    )
 
 
 async def local_node_name(pool: Pool) -> str | None:
@@ -366,11 +564,18 @@ async def revoke_pgl(
     """
     Revoke data access permissions from pgbelt's pglogical role (``role``),
     and drop the role unless drop_role is False. Only this role is touched: a
-    role named pglogical that pgbelt didn't create is left alone.
+    role named pglogical that pgbelt didn't create is left alone, and so is
+    the role if a pglogical node pgbelt didn't create uses it (STOPS-8378).
     """
     if await pglogical_role_status(pool, role) == "foreign":
         logger.warning(
             f"Not revoking from or dropping role {role}: pgbelt didn't create it."
+        )
+        return
+    if await foreign_node_uses_role(pool, role):
+        logger.warning(
+            f"Not revoking from or dropping role {role}: the pglogical node "
+            f"pgbelt didn't create uses it."
         )
         return
 
@@ -453,7 +658,8 @@ async def cleanup_leftover_pglogical(
     """
     async with shared_objects_lock(pool):
         leftover = await local_node_name(pool)
-        if leftover is not None and leftover != node_name:
+        # Another tool's node isn't a leftover: Setup uses it (STOPS-8378).
+        if leftover in PGBELT_NODE_NAMES and leftover != node_name:
             logger.info(f"Found node {leftover} from a previous migration")
             await cleanup_all_pglogical(pool, tables, schema, logger, role)
 
@@ -470,7 +676,8 @@ async def teardown_shared_pglogical(
     Revoke this migration's grants, then drop the node and the pglogical role once
     no pgbelt replication set, subscription or pglogical grant is left in the
     database. Migrations torn down in parallel take turns under the lock, so the
-    last one drops them. Returns True if they were dropped.
+    last one drops them. A node pgbelt didn't create is never dropped.
+    Returns True if the node was dropped.
     """
     async with shared_objects_lock(pool):
         await revoke_pgl(pool, tables, schema, logger, role, drop_role=False)
@@ -480,6 +687,12 @@ async def teardown_shared_pglogical(
             logger.info(
                 f"Other pgbelt migrations still use node {node_name}, keeping it"
             )
+            return False
+        current = await local_node_name(pool)
+        if current is not None and current not in PGBELT_NODE_NAMES:
+            # STOPS-8378: another tool's node, which Setup used. Never drop it.
+            logger.info(f"Keeping pglogical node {current}: pgbelt didn't create it")
+            await revoke_pgl(pool, tables, schema, logger, role)
             return False
         await teardown_node(pool, node_name, logger)
         await revoke_pgl(pool, tables, schema, logger, role)

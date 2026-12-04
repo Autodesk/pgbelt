@@ -9,10 +9,13 @@ from pgbelt.config.models import DbupgradeConfig
 from pgbelt.util.dblink import teardown_dblink
 from pgbelt.util.logs import get_logger
 from pgbelt.util.pglogical import cleanup_all_pglogical
+from pgbelt.util.pglogical import foreign_local_node
+from pgbelt.util.pglogical import ForeignNodeError
 from pgbelt.util.pglogical import teardown_pgl
 from pgbelt.util.pglogical import teardown_replication_set
 from pgbelt.util.pglogical import teardown_shared_pglogical
 from pgbelt.util.pglogical import teardown_subscription
+from asyncpg import Pool
 from typer import Option
 
 # Teardown waits this long between dropping pglogical objects and the next
@@ -32,6 +35,22 @@ def teardown_wait_seconds() -> float:
     except ValueError:
         return DEFAULT_TEARDOWN_WAIT_SECONDS
     return seconds if seconds >= 0 else DEFAULT_TEARDOWN_WAIT_SECONDS
+
+
+async def _refuse_full_with_foreign_node(pools: list[tuple[Pool, str]]) -> None:
+    """
+    --full drops the pglogical extension, and with it every node. Refuse
+    before changing anything if a database has a node pgbelt didn't create
+    (STOPS-8378).
+    """
+    for pool, side in pools:
+        node = await foreign_local_node(pool)
+        if node is not None:
+            raise ForeignNodeError(
+                f"The {side} database has pglogical node {node['node_name']}, "
+                f"which pgbelt didn't create. --full drops the pglogical "
+                f"extension, which would drop that node too. Run without --full."
+            )
 
 
 @run_with_configs(skip_dst=True)
@@ -73,6 +92,8 @@ async def teardown(
     The shared node, pglogical user and extensions stay until the last one is torn down.
 
     If run with --full the pglogical and dblink extensions will be dropped.
+    --full refuses to run if a database has a pglogical node pgbelt didn't
+    create, which pgbelt never drops.
 
     WARNING: running with --full may cause the database to lock up. You should be
     prepared to reboot the database if you do this.
@@ -87,6 +108,11 @@ async def teardown(
     try:
         src_logger = get_logger(conf.db, conf.dc, "teardown.src")
         dst_logger = get_logger(conf.db, conf.dc, "teardown.dst")
+
+        if full:
+            await _refuse_full_with_foreign_node(
+                [(src_root_pool, "source"), (dst_root_pool, "destination")]
+            )
 
         await gather(
             teardown_subscription(src_root_pool, conf.back_subscription, src_logger),
@@ -148,7 +174,8 @@ async def cleanup_previous_config(
     Tries to clean up all pglogical subscriptions, replication sets, nodes, and the
     pglogical role regardless of what role the database previously played.
 
-    If run with --full the pglogical extension will be dropped.
+    If run with --full the pglogical extension will be dropped. --full refuses
+    to run if the database has a pglogical node pgbelt didn't create.
 
     WARNING: running with --full may cause the database to lock up. You should be
     prepared to reboot the database if you do this.
@@ -156,6 +183,8 @@ async def cleanup_previous_config(
     conf = await config_future
     async with create_pool(conf.src.root_uri, min_size=1) as src_pool:
         logger = get_logger(conf.db, conf.dc, "cleanup.src")
+        if full:
+            await _refuse_full_with_foreign_node([(src_pool, "source")])
         await cleanup_all_pglogical(
             src_pool,
             conf.tables,
