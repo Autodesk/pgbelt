@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.4.2](https://github.com/Autodesk/pgbelt/compare/v1.4.1...v1.4.2) (2026-12-04)
+
+
+### Bug Fixes
+
+* use a database's existing pglogical node when its interface works, and flag it in precheck when it doesn't (STOPS-8378) ([#1030](https://github.com/Autodesk/pgbelt/issues/1030)) ([93df180](https://github.com/Autodesk/pgbelt/commit/93df1803e54ce423c6efc785d78a4caebcd99ee7))
+
+
+### Documentation
+
+* update usage docs ([#1018](https://github.com/Autodesk/pgbelt/issues/1018)) ([cad2768](https://github.com/Autodesk/pgbelt/commit/cad2768d2b4f68e7e1a707c6c0b916246f7ce26c))
+* update usage docs ([#1031](https://github.com/Autodesk/pgbelt/issues/1031)) ([ccf2be9](https://github.com/Autodesk/pgbelt/commit/ccf2be9e0ff72582429a0361056469bff85c16dd))
+
 ## [1.4.1](https://github.com/Autodesk/pgbelt/compare/v1.4.0...v1.4.1) (2026-12-04)
 
 
