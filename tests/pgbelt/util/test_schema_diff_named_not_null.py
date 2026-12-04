@@ -161,3 +161,30 @@ async def test_the_same_version_is_reprinted_too():
     result = await _diff(src, dst, 140022, 140019, rerender=rerender)
     assert result["result"] == "match"
     rerender.assert_awaited_once()
+
+
+def test_quoted_and_unquoted_lowercase_names_are_the_same():
+    # A PG14 source prints a function argument named json unquoted; a PG17+
+    # destination quotes it, because json is a keyword there.
+    from pgbelt.util.dump import _unquote_lowercase_names
+
+    src = "CREATE FUNCTION public.f(json json, VARIADIC keys text[]) RETURNS json\n"
+    dst = 'CREATE FUNCTION public.f("json" json, VARIADIC keys text[]) RETURNS json\n'
+    assert _unquote_lowercase_names(src) == _unquote_lowercase_names(dst)
+
+
+def test_mixed_case_quoted_names_stay_quoted():
+    from pgbelt.util.dump import _unquote_lowercase_names
+
+    text = 'CREATE TABLE public."UsersCapital" ("createdAt" int, "user" int);\n'
+    assert _unquote_lowercase_names(text) == (
+        'CREATE TABLE public."UsersCapital" ("createdAt" int, user int);\n'
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_keyword_argument_quoted_on_one_side_matches():
+    src = "CREATE FUNCTION public.f(json json) RETURNS json\n"
+    dst = 'CREATE FUNCTION public.f("json" json) RETURNS json\n'
+    result = await _diff(src, dst, 140022, 180004)
+    assert result["result"] == "match"
