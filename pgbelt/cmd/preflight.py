@@ -422,17 +422,21 @@ def _pglogical_role_lines(side: dict) -> str:
 
 
 def _keyword_argument_lines(side: dict) -> str:
-    """Source functions that won't load on the destination (STOPS-8386)."""
+    """Source functions whose argument names pgbelt quotes for the destination.
+
+    pg_dump leaves these names unquoted, and they're keywords on the
+    destination, so CREATE FUNCTION wouldn't load there as dumped. pgbelt
+    quotes them when it dumps the schema (STOPS-8386, STOPS-8393).
+    """
     found = side.get("keyword_argument_names") or []
     if not found:
         return ""
     lines = [
         style(
-            "\nFunction arguments named after a keyword the destination has: "
-            "CREATE FUNCTION will fail there. Recreate each function on the "
-            'source with the argument name quoted, for example "json" json, '
-            "keeping the same body.",
-            "red",
+            "\nFunction arguments named after a keyword the destination has. "
+            "pg_dump leaves them unquoted; pgbelt quotes them, for example "
+            '"json" json, when it loads the schema. Nothing to do.',
+            "yellow",
         )
     ]
     lines += [f"- {k['function']}: argument {k['argument']}" for k in found]

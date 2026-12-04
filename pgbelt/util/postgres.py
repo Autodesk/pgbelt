@@ -940,6 +940,15 @@ _ARGUMENT_NAME_KEYWORDS_QUERY = (
 )
 
 
+async def destination_only_keywords(src_pool: Pool, dst_pool: Pool) -> list[str]:
+    """Words an argument name can't use unquoted on the target, but can on the source."""
+    src_words, dst_words = await asyncio.gather(
+        src_pool.fetch(_ARGUMENT_NAME_KEYWORDS_QUERY),
+        dst_pool.fetch(_ARGUMENT_NAME_KEYWORDS_QUERY),
+    )
+    return sorted({r["word"] for r in dst_words} - {r["word"] for r in src_words})
+
+
 async def keyword_argument_names(
     src_pool: Pool, dst_pool: Pool, schema: str
 ) -> list[dict]:
@@ -949,15 +958,10 @@ async def keyword_argument_names(
     them, so an argument name that's only a keyword on the target is left
     unquoted, and CREATE FUNCTION fails there (for example ``json json`` from
     PG14 to PG17+). Keywords the source has too are quoted by the source, so
-    only the target's new ones are reported.
+    only the target's new ones are reported. pgbelt quotes these names when it
+    dumps the schema for the target (``quote_keyword_arguments``).
     """
-    src_words, dst_words = await asyncio.gather(
-        src_pool.fetch(_ARGUMENT_NAME_KEYWORDS_QUERY),
-        dst_pool.fetch(_ARGUMENT_NAME_KEYWORDS_QUERY),
-    )
-    new_keywords = sorted(
-        {r["word"] for r in dst_words} - {r["word"] for r in src_words}
-    )
+    new_keywords = await destination_only_keywords(src_pool, dst_pool)
     if not new_keywords:
         return []
     rows = await src_pool.fetch(
