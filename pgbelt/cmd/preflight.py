@@ -4,6 +4,7 @@ from collections.abc import Awaitable
 from pgbelt.util.pool import create_pool
 from pgbelt.cmd.helpers import run_with_configs
 from pgbelt.config.models import DbupgradeConfig
+from pgbelt.models.preflight import PGBELT_EXTENSIONS
 from pgbelt.util.logs import get_logger
 from pgbelt.util.pglogical import foreign_node_message
 from pgbelt.util.pglogical import role_taken_message
@@ -20,6 +21,11 @@ from typer import style
 def _extension_names(extensions: list) -> set[str]:
     """Names from precheck_info's extension rows (records, dicts or strings)."""
     return {e if isinstance(e, str) else e["extname"] for e in extensions}
+
+
+def _compared_extension_names(extensions: list) -> set[str]:
+    """Extension names the two sides must share: all but PGBELT_EXTENSIONS."""
+    return _extension_names(extensions) - PGBELT_EXTENSIONS
 
 
 def _pglogical_version_cell(extensions: list) -> tuple[str, str]:
@@ -203,9 +209,9 @@ def _summary_table(
             if compare_entry is None:
                 summary_table[-1].append(style(False, "red"))
                 continue
-            extensions_ok = _extension_names(r["extensions"]) == _extension_names(
-                compare_entry["extensions"]
-            )
+            extensions_ok = _compared_extension_names(
+                r["extensions"]
+            ) == _compared_extension_names(compare_entry["extensions"])
             summary_table[-1].append(
                 style(extensions_ok, "green" if extensions_ok else "red")
             )
@@ -566,7 +572,8 @@ def _extensions_table(
     """
 
     Takes a list of source and destination extensions and returns a table of the extensions for echo.
-    It will flag any extensions that are not in the destination database but are in the source database.
+    It will flag any extensions that are not in the destination database but are in the source database,
+    except the ones pgbelt creates itself (PGBELT_EXTENSIONS), which are noted instead.
 
     Example extensions format::
 
@@ -587,15 +594,11 @@ def _extensions_table(
     destination_names = _extension_names(destination_extensions)
     for e in source_extensions:
         in_destination = e["extname"] in destination_names
-        extensions_table.append(
-            [
-                style(e["extname"], "green"),
-                style(
-                    in_destination,
-                    "green" if in_destination else "red",
-                ),
-            ]
-        )
+        if not in_destination and e["extname"] in PGBELT_EXTENSIONS:
+            cell = style(f"{in_destination} (pgbelt creates it)", "green")
+        else:
+            cell = style(in_destination, "green" if in_destination else "red")
+        extensions_table.append([style(e["extname"], "green"), cell])
 
     return extensions_table
 

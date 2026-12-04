@@ -413,6 +413,35 @@ class TestPrecheckResult:
         restored = _round_trip(PrecheckResult, result)
         assert restored.extensions_match is False
 
+    def test_extensions_pgbelt_creates_are_left_out(self):
+        # A source that already has pglogical (for example from AWS DMS) and
+        # dblink matches a destination that has neither yet: Setup and
+        # check-connectivity create them where they're missing.
+        src = self._make_side()
+        src.extensions = [
+            ExtensionInfo(extname="pglogical"),
+            ExtensionInfo(extname="dblink"),
+            ExtensionInfo(extname="uuid-ossp"),
+        ]
+        dst = self._make_side()
+        dst.extensions = [ExtensionInfo(extname="uuid-ossp")]
+        result = PrecheckResult(success=True, src=src, dst=dst, **BASE_KWARGS)
+        restored = _round_trip(PrecheckResult, result)
+        assert restored.extensions_match is True
+        assert [e.created_by_pgbelt for e in restored.src.extensions] == [
+            True,
+            True,
+            False,
+        ]
+
+    def test_other_extensions_still_have_to_match(self):
+        src = self._make_side()
+        src.extensions = [ExtensionInfo(extname="pglogical")]
+        dst = self._make_side()
+        dst.extensions = [ExtensionInfo(extname="postgis")]
+        result = PrecheckResult(success=True, src=src, dst=dst, **BASE_KWARGS)
+        assert _round_trip(PrecheckResult, result).extensions_match is False
+
     def _pglogical_side(self, extversion, default_version):
         side = self._make_side()
         side.extensions = [

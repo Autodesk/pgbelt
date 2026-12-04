@@ -1420,6 +1420,7 @@ async def _wait_for_src_resync(config: DbupgradeConfig, table: str) -> None:
 # flags it and Setup refuses before changing anything.
 @pytest.mark.asyncio
 async def test_existing_pglogical_node_is_used_or_flagged(setup_db_upgrade_configs):
+    import pgbelt.cmd.preflight
     import pgbelt.cmd.setup
     import pgbelt.cmd.status
     import pgbelt.cmd.teardown
@@ -1465,6 +1466,18 @@ async def test_existing_pglogical_node_is_used_or_flagged(setup_db_upgrade_confi
             )
             report = await foreign_node_report(pool, role, logger)
             assert report["interface_ok"] is True, report
+
+            # The source now has pglogical and dblink, the destination
+            # neither: they're left out of the comparison, since pgbelt
+            # creates them where they're missing.
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                await pgbelt.cmd.preflight.precheck(db=db, dc=dc, json_mode=True)
+            precheck = json.loads(buf.getvalue())
+            dst_extensions = {e["extname"] for e in precheck["dst"]["extensions"]}
+            assert "pglogical" not in dst_extensions
+            assert precheck["extensions_match"] is True
+            assert precheck["src"]["pglogical_node_ok"] is True
             assert report["interface_dsn"].endswith("password=***")
 
             await pgbelt.cmd.setup.setup(db=db, dc=dc)

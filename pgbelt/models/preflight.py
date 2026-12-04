@@ -8,6 +8,13 @@ from pydantic import computed_field
 
 from pgbelt.models.base import CommandResult
 
+# Extensions pgbelt creates on both sides itself, when it needs them and only
+# if they're missing: Setup creates pglogical, check-connectivity creates
+# dblink. Precheck leaves them out when it compares the two sides'
+# extensions, so a source that already has pglogical (for example from AWS
+# DMS's pglogical CDC) matches a destination that doesn't have it yet.
+PGBELT_EXTENSIONS = frozenset({"pglogical", "dblink"})
+
 
 class RoleInfo(BaseModel):
     """Role/user details from pg_roles."""
@@ -68,6 +75,15 @@ class ExtensionInfo(BaseModel):
     extversion: Optional[str] = None
     default_version: Optional[str] = None
     in_other_side: Optional[bool] = None
+
+    @computed_field
+    @property
+    def created_by_pgbelt(self) -> bool:
+        """Whether pgbelt creates this extension itself (PGBELT_EXTENSIONS).
+
+        It doesn't need to be on the other side before Setup.
+        """
+        return self.extname in PGBELT_EXTENSIONS
 
 
 class InvalidIndexInfo(BaseModel):
@@ -288,8 +304,13 @@ class PrecheckResult(CommandResult):
     @computed_field
     @property
     def extensions_match(self) -> Optional[bool]:
+        """Whether both sides have the same extensions.
+
+        Leaves out PGBELT_EXTENSIONS, which pgbelt creates itself where
+        they're missing.
+        """
         if self.src is None or self.dst is None:
             return None
-        src_names = {e.extname for e in self.src.extensions}
-        dst_names = {e.extname for e in self.dst.extensions}
+        src_names = {e.extname for e in self.src.extensions} - PGBELT_EXTENSIONS
+        dst_names = {e.extname for e in self.dst.extensions} - PGBELT_EXTENSIONS
         return src_names == dst_names
