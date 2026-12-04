@@ -132,7 +132,7 @@ class ForeignPglogicalNodeInfo(BaseModel):
     pglogical allows one node per database, so Setup uses this node instead of
     creating its own, but only if ``interface_ok``: pglogical connects to the
     database with the node's interface connection string to copy and re-sync
-    tables. ``interface_dsn`` has its password replaced by ***.
+    tables. ``interface_dsn`` has its password replaced by ``***``.
     ``uses_pglogical_role`` is true when the node, or a replication
     connection that isn't pgbelt's, uses pgbelt's pglogical role; teardown
     then leaves the role alone.

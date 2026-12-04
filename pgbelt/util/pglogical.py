@@ -57,7 +57,7 @@ _URI_USER = re.compile(r"^postgres(?:ql)?://([^:/@\s]+)[:@]", re.IGNORECASE)
 
 
 def redact_dsn(dsn: str | None) -> str | None:
-    """``dsn`` with its password replaced by ***, key=value or URI form."""
+    """``dsn`` with its password replaced by ``***``, key=value or URI form."""
     if not dsn:
         return dsn
     return _URI_PASSWORD.sub(r"\1***\3", _DSN_PASSWORD.sub(r"\1***", dsn))
