@@ -201,7 +201,8 @@ $ belt check-connectivity [OPTIONS] DC [DB]
 Discovers all users who can log in and revokes their permission.
 Stateless — queries pg_roles each time rather than caching a user list.
 
-Always excludes built-in service accounts (pglogical, rdsadmin, monitoring, etc.).
+Always excludes the config&#x27;s root and pglogical users and built-in service
+accounts (rdsadmin, monitoring, etc.).
 Use --exclude-user to exclude additional specific usernames.
 Use --exclude-pattern to exclude usernames matching SQL LIKE patterns (e.g. &#x27;%%repuser%%&#x27;).
 
