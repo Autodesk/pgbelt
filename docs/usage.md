@@ -903,6 +903,8 @@ from the same schema_names config, only this migration&#x27;s replication is rem
 The shared node, pglogical user and extensions stay until the last one is torn down.
 
 If run with --full the pglogical and dblink extensions will be dropped.
+--full refuses to run if a database has a pglogical node pgbelt didn&#x27;t
+create, which pgbelt never drops.
 
 WARNING: running with --full may cause the database to lock up. You should be
 prepared to reboot the database if you do this.
@@ -938,7 +940,8 @@ destination in an earlier migration and still has pglogical artifacts.
 Tries to clean up all pglogical subscriptions, replication sets, nodes, and the
 pglogical role regardless of what role the database previously played.
 
-If run with --full the pglogical extension will be dropped.
+If run with --full the pglogical extension will be dropped. --full refuses
+to run if the database has a pglogical node pgbelt didn&#x27;t create.
 
 WARNING: running with --full may cause the database to lock up. You should be
 prepared to reboot the database if you do this.
