@@ -146,8 +146,9 @@ class PrecheckSide(BaseModel):
     # Only counted: they can belong to another migration.
     pglogical_role_dependencies_in_other_databases: int = 0
     # Source functions with an argument named after a keyword only the
-    # destination has: CREATE FUNCTION would fail there. See
-    # keyword_arguments_ok (STOPS-8386).
+    # destination has: CREATE FUNCTION wouldn't load there as pg_dump prints
+    # it. pgbelt quotes these names when it dumps the schema (STOPS-8393);
+    # keyword_arguments_ok says whether there are any (STOPS-8386).
     keyword_argument_names: list[KeywordArgumentInfo] = []
     # Indexes PostgreSQL marks invalid: pg_dump leaves them out. See
     # indexes_ok (STOPS-8388).

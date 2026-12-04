@@ -138,6 +138,7 @@ def test_precheck_output_lists_keyword_arguments():
     out = _keyword_argument_lines(
         {"keyword_argument_names": [{"function": "f(json)", "argument": "json"}]}
     )
-    assert "CREATE FUNCTION will fail there" in out
+    assert "pgbelt quotes them" in out
+    assert "\x1b[31m" not in out  # informational, not red
     assert "- f(json): argument json" in out
     assert _keyword_argument_lines({}) == ""

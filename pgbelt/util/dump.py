@@ -5,6 +5,7 @@ from logging import Logger
 from os.path import join
 from pgbelt.config.models import DbupgradeConfig
 from pgbelt.util.asyncfuncs import makedirs
+from pgbelt.util.postgres import destination_only_keywords
 from pgbelt.util.postgres import get_table_columns
 from pgbelt.util.postgres import invalid_indexes
 from pgbelt.util.postgres import quote_ident
@@ -803,7 +804,9 @@ async def _classify_invalid_indexes(
     return to_build, duplicates
 
 
-async def _invalid_index_statements(config: DbupgradeConfig, logger: Logger) -> list[str]:
+async def _invalid_index_statements(
+    config: DbupgradeConfig, logger: Logger
+) -> list[str]:
     """
     CREATE INDEX statements for the source's invalid indexes, which pg_dump
     leaves out, so CreateIndexes builds them on the destination too
@@ -836,6 +839,119 @@ def _without_indexes(dump: str, names: list[str]) -> str:
     return pattern.sub("", dump)
 
 
+# The head of a CREATE FUNCTION or PROCEDURE statement, up to its argument
+# list's opening parenthesis.
+_CREATE_ROUTINE_HEAD = re.compile(
+    r"^CREATE (?:OR REPLACE )?(?:FUNCTION|PROCEDURE) [^(\n]+\(", MULTILINE
+)
+_ARGUMENT_MODES = {"IN", "OUT", "INOUT", "VARIADIC"}
+
+
+def _argument_list_end(statement: str, start: int) -> int | None:
+    """Index of the parenthesis closing the argument list opened before start."""
+    depth, i, n = 1, start, len(statement)
+    while i < n:
+        ch = statement[i]
+        if ch in "'\"":
+            end = statement.find(ch, i + 1)
+            while end != -1 and end + 1 < n and statement[end + 1] == ch:
+                end = statement.find(ch, end + 2)  # doubled quote
+            if end == -1:
+                return None
+            i = end + 1
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return None
+
+
+def _split_arguments(args: str) -> list[str]:
+    """Split an argument list at its top-level commas."""
+    parts, depth, current, i = [], 0, "", 0
+    while i < len(args):
+        ch = args[i]
+        if ch in "'\"":
+            end = args.find(ch, i + 1)
+            while end != -1 and end + 1 < len(args) and args[end + 1] == ch:
+                end = args.find(ch, end + 2)
+            end = len(args) - 1 if end == -1 else end
+            current += args[i : end + 1]
+            i = end + 1
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        if ch == "," and depth == 0:
+            parts.append(current)
+            current = ""
+        else:
+            current += ch
+        i += 1
+    parts.append(current)
+    return parts
+
+
+def quote_keyword_arguments(
+    statement: str, keywords: set[str]
+) -> tuple[str, list[str]]:
+    """
+    Quote argument names that are keywords on the target in a CREATE FUNCTION
+    or PROCEDURE statement (STOPS-8393).
+
+    pg_dump prints the argument list the way the source server quotes it, so
+    a name that's only a keyword on the target stays unquoted, and the
+    statement doesn't parse there: for example ``f(json json)`` from PG14 to
+    PG17+. ``"json"`` is the same name, so quoting it changes nothing else.
+    Only the argument list changes: a name is the first word of an argument
+    (after IN, OUT, INOUT or VARIADIC) when a type follows it. The body is
+    left as it is. Returns the statement and the names it quoted.
+    """
+    if not keywords:
+        return statement, []
+    # The statement's own first line only, never a line inside a body.
+    head = _CREATE_ROUTINE_HEAD.match(
+        statement, len(statement) - len(statement.lstrip())
+    )
+    if not head:
+        return statement, []
+    start = head.end()
+    end = _argument_list_end(statement, start)
+    if end is None:
+        return statement, []
+    quoted: list[str] = []
+    arguments = []
+    for argument in _split_arguments(statement[start:end]):
+        lead = argument[: len(argument) - len(argument.lstrip())]
+        words = argument.strip().split(None, 1)
+        mode = ""
+        if len(words) == 2 and words[0].upper() in _ARGUMENT_MODES:
+            mode = words[0] + " "
+            words = words[1].split(None, 1)
+        if len(words) == 2 and words[0] in keywords:
+            quoted.append(words[0])
+            argument = f'{lead}{mode}"{words[0]}" {words[1]}'
+        arguments.append(argument)
+    if not quoted:
+        return statement, []
+    return statement[:start] + ",".join(arguments) + statement[end:], quoted
+
+
+async def _target_only_keywords(config: DbupgradeConfig) -> set[str]:
+    """Words the target needs quoted in argument names, if there's a target."""
+    if config.dst is None or config.src is None:
+        return set()
+    async with create_pool(config.src.root_uri, min_size=1) as src, create_pool(
+        config.dst.root_uri, min_size=1
+    ) as dst:
+        return set(await destination_only_keywords(src, dst))
+
+
 async def dump_source_schema(config: DbupgradeConfig, logger: Logger) -> None:
     """
     Dump the schema from the source db and write a file with the complete schema,
@@ -866,6 +982,14 @@ async def dump_source_schema(config: DbupgradeConfig, logger: Logger) -> None:
     for c in commands_raw:
         if "EXTENSION " not in c and "GRANT " not in c and "REVOKE " not in c:
             commands.append(c)
+
+    # STOPS-8393: argument names that are keywords only on the target.
+    keywords = await _target_only_keywords(config)
+    for i, c in enumerate(commands):
+        commands[i], quoted = quote_keyword_arguments(c, keywords)
+        for name in quoted:
+            routine = c.strip().split("(", 1)[0]
+            logger.info(f"{routine}: quoted argument {name}, a keyword on the target.")
 
     try:
         await makedirs(schema_dir(config.schema_dump_key, config.dc))
