@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.3](https://github.com/Autodesk/pgbelt/compare/v1.4.2...v1.4.3) (2026-12-04)
+
+
+### Bug Fixes
+
+* precheck leaves pglogical and dblink out of the extension comparison, since pgbelt creates them where they're missing (STOPS-8378) ([#1032](https://github.com/Autodesk/pgbelt/issues/1032)) ([32fe054](https://github.com/Autodesk/pgbelt/commit/32fe0548b6bc536546a77bf124c02ea8b52e315f))
+
 ## [1.4.2](https://github.com/Autodesk/pgbelt/compare/v1.4.1...v1.4.2) (2026-12-04)
 
 
