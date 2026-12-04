@@ -638,6 +638,25 @@ def _compare_object_counts(
     return counts, all(c["src"] == c["dst"] for c in counts.values())
 
 
+# A quoted name that's all lowercase: the same identifier as the unquoted one.
+_QUOTED_LOWERCASE_NAME = re.compile(r'"([a-z_][a-z0-9_$]*)"')
+
+
+def _unquote_lowercase_names(dump: str) -> str:
+    """
+    Drop the quotes around all-lowercase names, on both sides of the diff.
+
+    ``"json"`` and ``json`` are the same identifier; pg_dump quotes a name
+    only when it's a keyword on the server that prints it. So the same object
+    prints differently across versions: a function argument named ``json``
+    is unquoted from PG14 and quoted from PG17, where it's a keyword. A
+    mixed-case name (``"Foo"``) is a different identifier from ``Foo``, so it
+    stays as written. Text inside string literals is changed the same way on
+    both sides, so it still compares equal.
+    """
+    return _QUOTED_LOWERCASE_NAME.sub(r"\1", dump)
+
+
 def _normalize_schema_dump(dump: str) -> str:
     """Drop the names of NOT NULL constraints from a PG18+ schema dump."""
     return _NAMED_NOT_NULL.sub("NOT NULL", dump)
@@ -715,6 +734,9 @@ async def validate_schema_dump(
             src_filtered = _normalize_schema_dump(src_filtered)
         else:
             dst_filtered = _normalize_schema_dump(dst_filtered)
+    # Quoting that depends on the printing server's keywords.
+    src_filtered = _unquote_lowercase_names(src_filtered)
+    dst_filtered = _unquote_lowercase_names(dst_filtered)
 
     counts = {
         "object_counts": object_counts,
