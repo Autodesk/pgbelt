@@ -846,14 +846,14 @@ pydocstyle = ">=2.1"
 
 [[package]]
 name = "flake8-rst-docstrings"
-version = "0.4.0"
+version = "0.4.1"
 description = "Python docstring reStructuredText (RST) validator for flake8"
 optional = false
-python-versions = ">=3.9"
+python-versions = ">=3.10"
 groups = ["dev"]
 files = [
-    {file = "flake8_rst_docstrings-0.4.0-py3-none-any.whl", hash = "sha256:f0fe9027af48ef84550bd641eedfbd58a35d182014d372dcb0321535e5face3a"},
-    {file = "flake8_rst_docstrings-0.4.0.tar.gz", hash = "sha256:a885cccfac9ff9b1e6d062ac0f8ba79a63fd0cf0fdcf220a5e3d7e6378acc7d0"},
+    {file = "flake8_rst_docstrings-0.4.1-py3-none-any.whl", hash = "sha256:8932afa8efdce2ee9a8a3aff9fac0f7b3723ca1c0f73b510d15992693f9d21ed"},
+    {file = "flake8_rst_docstrings-0.4.1.tar.gz", hash = "sha256:db625cb5bb0b11f9392916d8548874ff7efa41e3e9dd80fd272df6610b499f48"},
 ]
 
 [package.dependencies]
@@ -2526,4 +2526,4 @@ tests-strict = ["pytest (==4.6.0) ; python_version < \"3.10.0\" and python_versi
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.11,<3.16"
-content-hash = "a8b83d860d6e0adbf09ea0ac6b3ff23c86509d815f64554161616cce394fb686"
+content-hash = "63480ba722f0ed597ffb85e91cbc353274f11d2347228a10a8b084a29bf17afd"
